@@ -11,16 +11,54 @@ jobs:
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
-        with:
-          fetch-depth: 0
-          lfs: true
 
-      - name: Push to Hugging Face Space
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install huggingface_hub
+        run: python -m pip install --no-cache-dir "huggingface_hub>=0.26"
+
+      - name: Upload app files to Hugging Face Space
         env:
           HF_TOKEN: ${{ secrets.HF_TOKEN }}
         run: |
           if [ -z "$HF_TOKEN" ]; then
-            echo "HF_TOKEN secret is not configured yet — skipping push to HauserGroup/printein."
+            echo "HF_TOKEN secret is not configured yet — skipping upload to HauserGroup/printein."
             exit 0
           fi
-          git push --force https://user:${HF_TOKEN}@huggingface.co/spaces/HauserGroup/printein main
+          python - <<'PY'
+          import os
+          from huggingface_hub import HfApi
+
+          api = HfApi(token=os.environ["HF_TOKEN"])
+          api.upload_folder(
+              folder_path=".",
+              repo_id="HauserGroup/printein",
+              repo_type="space",
+              commit_message=f"Sync from GitHub ({os.environ.get('GITHUB_SHA', '')[:7]})",
+              ignore_patterns=[
+                  ".git",
+                  ".git/**",
+                  ".github",
+                  ".github/**",
+                  "docs",
+                  "docs/**",
+                  "tests",
+                  "tests/**",
+                  "deploy",
+                  "deploy/**",
+                  "scripts",
+                  "scripts/**",
+                  "cache/**",
+                  "**/__pycache__/**",
+              ],
+              delete_patterns=[
+                  "*.py",
+                  "printein/**",
+                  "frontend/**",
+                  "icons/**",
+              ],
+          )
+          PY

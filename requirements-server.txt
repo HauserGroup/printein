@@ -1,5 +1,5 @@
 # Extra dependencies for the FastAPI front end (server.py).
-# These are on top of the existing pdb2print requirements.txt (geometry core).
+# These are on top of the existing printein requirements.txt (geometry core).
 # python-multipart is required by FastAPI to parse the multipart upload form.
 fastapi>=0.110
 uvicorn[standard]>=0.29

@@ -62,7 +62,7 @@ SEG_FIELDS = [
 #:
 #: Anything added from here on belongs in one of the LATE_ lists, never in the
 #: original three.
-LATE_SEG_FIELDS = ["cartoon_hbonds"]
+LATE_SEG_FIELDS = ["cartoon_hbonds", "buried_ligand_mode", "apart_method", "split_blocking_mode"]
 
 #: Checkboxes that reach the payload.  ``connect`` is absent for the same reason
 #: as ``use_magnets`` — it is driven, not chosen.
@@ -71,14 +71,18 @@ BOOL_FIELDS = ["include_ligands", "magnets", "socket", "basepair_connect"]
 #: Checkboxes added after the table already existed.  Same rule as
 #: ``LATE_SEG_FIELDS``: on the end, never in the list above, because a share
 #: code stores a field's *position* and inserting one moves everything after it.
-LATE_BOOL_FIELDS = ["ligand_magnets"]
+LATE_BOOL_FIELDS = ["ligand_magnets", "ligand_cpk", "separate_parts", "auto_orient"]
 
 #: Sliders added after the table already existed.  These are the reason
 #: ``_sliders`` filters at all: it reads the markup in document order, so a new
 #: slider dropped into the Ligands card would land between ``ligand_vdw_scale``
 #: and ``scale`` and push seven fields down one place.  Held out of the document
 #: scan and appended at the end instead.
-LATE_SLIDER_FIELDS = ["ligand_probe_radius", "ligand_surface_padding"]
+LATE_SLIDER_FIELDS = [
+    "ligand_probe_radius", "ligand_surface_padding",
+    "part_spacing", "snap_diameter", "snap_length", "snap_clearance",
+    "overhang_deg",
+]
 
 
 def _sliders(html: str, names=None) -> list:

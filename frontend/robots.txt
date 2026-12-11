@@ -1,4 +1,4 @@
-# pdb2print — https://pdb2print.org/
+# printein — https://printein.example.org/
 #
 # The whole site is one page and it is welcome in any index. Two trees are shut
 # off, for the same reason rather than for privacy:
@@ -20,4 +20,4 @@ Disallow: /api/
 Disallow: /cache/
 Disallow: /files/
 
-Sitemap: https://pdb2print.org/sitemap.xml
+Sitemap: https://printein.example.org/sitemap.xml

@@ -21,12 +21,12 @@ import time
 
 import pytest
 
-from pdb2print import names, io, chains as chains_mod
-from pdb2print.config import (
+from printein import names, io, chains as chains_mod
+from printein.config import (
     PrintParams, ConnectionParams, NoMagnetMethod, MagnetShape,
     BaseStyle, BackboneStyle,
 )
-from pdb2print.pipeline import build_all
+from printein.pipeline import build_all
 
 HERE = os.path.dirname(__file__)
 D = os.path.join(HERE, "data")
@@ -62,7 +62,7 @@ def test_pdb_compnd_multi_molecule_block():
 
 
 def test_prettify_rules():
-    from pdb2print.names import _prettify
+    from printein.names import _prettify
     assert _prettify("HEMOGLOBIN (ALPHA CHAIN)") == "Hemoglobin (Alpha Chain)"
     assert _prettify("DNA (5'-D(*CP*GP*CP*G)-3')") == "DNA"
     assert _prettify("DNA-BINDING DOMAIN") == "DNA-Binding Domain"
@@ -80,7 +80,7 @@ def test_noncontiguous_chain_not_duplicated():
     and exported twice.  ``split_chains`` now de-duplicates ids.
     """
     import numpy as np
-    from pdb2print.config import MoleculeType
+    from printein.config import MoleculeType
     atoms, _ = io.load_with_names(os.path.join(D, "1ubq.pdb"))
     other = atoms.copy()
     other.coord = other.coord + np.array([30.0, 0.0, 0.0])
@@ -128,8 +128,8 @@ def test_basepair_pairs_all_correctly():
 def test_basepair_register_is_correct_and_cutoff_drops_bubbles():
     """The pairing itself: correct antiparallel register + bubble exclusion."""
     import numpy as np
-    from pdb2print.representations import tube_slab
-    from pdb2print import connections as cx
+    from printein.representations import tube_slab
+    from printein import connections as cx
     p = _params()
     atoms, _ = io.load_with_names(BNA)
     cs = chains_mod.split_chains(atoms)
@@ -192,7 +192,7 @@ def test_magnet_join_watertight(shape):
 
 def test_inflate_grows_and_closes_gap():
     """Inflate must grow the contacting objects and bring them into contact."""
-    from pdb2print import connections as cx
+    from printein import connections as cx
     base = build_all(COMPLEX, _params())
     inflated = build_all(COMPLEX, _params(
         connect=True, no_magnet_method=NoMagnetMethod.INFLATE,
@@ -232,8 +232,8 @@ _BASE_SHAPE_PARAMS = (
 
 
 def _nucleic_chain(path=BNA):
-    from pdb2print import io, chains as chains_mod
-    from pdb2print.config import MoleculeType
+    from printein import io, chains as chains_mod
+    from printein.config import MoleculeType
     atoms = io.load_any(path)
     return [c for c in chains_mod.split_chains(atoms)
             if c.mtype == MoleculeType.NUCLEIC][0]
@@ -241,7 +241,7 @@ def _nucleic_chain(path=BNA):
 
 def test_inflate_leaves_base_shape_parameters_alone():
     """A nucleic chain inflates its *backbone*; every base dimension is frozen."""
-    from pdb2print.connections import _inflate_growth
+    from printein.connections import _inflate_growth
     p = PrintParams(scale_mm_per_angstrom=0.6, min_wall_mm=1.0,
                     base_style=BaseStyle.ROD, backbone_style=BackboneStyle.TUBE)
     grown = _inflate_growth(_nucleic_chain(), p, 1.0)
@@ -264,9 +264,9 @@ def test_inflate_does_not_fatten_the_bases(style):
     reading essentially where it started.
     """
     import numpy as np
-    from pdb2print import geometry, meshops
-    from pdb2print.representations import tube_slab, _manifold
-    from pdb2print.connections import _inflate_growth
+    from printein import geometry, meshops
+    from printein.representations import tube_slab, _manifold
+    from printein.connections import _inflate_growth
 
     chain = _nucleic_chain()
     p = PrintParams(scale_mm_per_angstrom=0.6, grid_spacing_mm=0.9, min_wall_mm=1.0,
@@ -293,8 +293,8 @@ def test_inflate_does_not_fatten_the_bases(style):
 
 def test_inflate_puts_the_growth_on_the_protein():
     """A DNA↔protein contact is closed by growing the protein, not the DNA."""
-    from pdb2print import connections as cx
-    from pdb2print.config import MoleculeType
+    from printein import connections as cx
+    from printein.config import MoleculeType
 
     class _Stub:
         def __init__(self, mtype):
@@ -319,8 +319,8 @@ def test_inflate_puts_the_growth_on_the_protein():
 
 def test_inflate_growth_is_the_same_on_every_nucleic_chain():
     """The backbone is one gauge: no strand may come out fatter than another."""
-    from pdb2print import connections as cx
-    from pdb2print.config import MoleculeType
+    from printein import connections as cx
+    from printein.config import MoleculeType
 
     class _Stub:
         def __init__(self, mtype):
@@ -360,8 +360,8 @@ def test_inflate_grows_both_strands_of_a_duplex_equally():
 
 def test_inflate_reports_a_cartoon_only_joint_as_skipped():
     """Two cartoon ribbons cannot be offset, so the joint is reported, not faked."""
-    from pdb2print import connections as cx
-    from pdb2print.config import MoleculeType, Representation
+    from printein import connections as cx
+    from printein.config import MoleculeType, Representation
 
     class _Stub:
         mtype = MoleculeType.PROTEIN
@@ -389,7 +389,7 @@ def _facing_blocks(gap_mm: float, size: float = 14.0):
     """
     import numpy as np
     import trimesh
-    from pdb2print.representations import _manifold
+    from printein.representations import _manifold
 
     meshes, mans = [], []
     for sign in (-1.0, 1.0):
@@ -404,8 +404,8 @@ def _facing_blocks(gap_mm: float, size: float = 14.0):
 
 def _blocks_join(gap_mm: float, socket: bool):
     """Try one magnet joint across ``gap_mm``; returns ``(ok, note, markers, parts)``."""
-    from pdb2print import connections as cx
-    from pdb2print.representations import _manifold
+    from printein import connections as cx
+    from printein.representations import _manifold
 
     mans, meshes = _facing_blocks(gap_mm)
     cp = ConnectionParams(socket=socket, use_magnets=True,
@@ -467,7 +467,7 @@ def test_socket_off_places_the_magnet_in_the_same_spot_as_socket_on():
 def _stepped_block_pair(step: float = 2.8, size: float = 14.0, gap: float = 0.4):
     """A block whose face falls away under half the joint, facing a flat one."""
     import trimesh
-    from pdb2print.representations import _manifold
+    from printein.representations import _manifold
 
     half = size / 2.0
     a = trimesh.creation.box(extents=(size, size, size))
@@ -492,7 +492,7 @@ def test_the_mating_plane_slides_to_even_out_the_two_sides():
     ``seat.hidden`` -- which the score ranks on -- is the worse of them.
     """
     import numpy as np
-    from pdb2print import connections as cx
+    from printein import connections as cx
 
     man_a, man_b = _stepped_block_pair()
     socket_r, depth, probe_r = 3.1, 3.2, 4.65
@@ -524,7 +524,7 @@ def test_the_mating_plane_slides_to_even_out_the_two_sides():
 def test_an_even_joint_is_left_where_the_search_put_it():
     """No gain, no move. A shift that buys nothing still costs a cut."""
     import numpy as np
-    from pdb2print import connections as cx
+    from printein import connections as cx
 
     mans, _meshes = _facing_blocks(0.4)
     seat = cx.Seat(center=np.zeros(3), axis=np.array([1.0, 0.0, 0.0]),
@@ -553,7 +553,7 @@ def test_magnet_bore_is_oversize_for_press_fit():
     An FDM hole printed to a magnet's exact size comes out undersize and will not
     accept it, so a nominal-sized pocket is a bug, not a tolerance choice.
     """
-    from pdb2print import connections as cx
+    from printein import connections as cx
     cp = ConnectionParams(connector_diameter_mm=4.0, magnet_thickness_mm=2.0)
     assert cp.magnet_fit_clearance_mm > 0
     assert cp.magnet_depth_clearance_mm > 0
@@ -567,7 +567,7 @@ def test_magnet_bore_is_oversize_for_press_fit():
 def test_seat_faces_are_coplanar_on_the_mid_plane():
     """Both halves of a joint must end on exactly the same plane, or it isn't flush."""
     import numpy as np
-    from pdb2print import connections as cx
+    from printein import connections as cx
     center = np.array([1.0, 2.0, 3.0])
     axis = cx._unit(np.array([0.3, -0.5, 0.8]))
     a = cx._seat_solid(center, -axis, 4.0, 2.0)
@@ -590,7 +590,7 @@ def test_mass_axis_beats_the_contact_line_on_a_tilted_interface():
     """
     import numpy as np
     import trimesh
-    from pdb2print import connections as cx
+    from printein import connections as cx
 
     a = trimesh.creation.box(extents=(10, 10, 10))
     b = trimesh.creation.box(extents=(10, 10, 10))
@@ -618,7 +618,7 @@ def test_embedding_measures_how_buried_a_socket_would_be():
     """
     import numpy as np
     import trimesh
-    from pdb2print import connections as cx
+    from printein import connections as cx
 
     r, depth = 3.6, 3.7
     block = cx._manifold.from_trimesh(trimesh.creation.box(extents=(40, 40, 40)))
@@ -657,7 +657,7 @@ def test_embedding_is_maximised_by_the_true_surface_normal():
     """
     import numpy as np
     import trimesh
-    from pdb2print import connections as cx
+    from printein import connections as cx
 
     tilt = np.radians(30.0)
     rot = np.array([[np.cos(tilt), 0, np.sin(tilt)],
@@ -707,7 +707,7 @@ def _rod_and_slab():
 def test_path_census_counts_material_in_the_way():
     """An axis driven along the rod must register as heavily blocked."""
     import numpy as np
-    from pdb2print import connections as cx
+    from printein import connections as cx
     rod, slab, _strip = _rod_and_slab()
     center = np.array([0.0, 1.0, 0.0])
     across, _ = cx._path_census(slab, rod, center, np.array([0.0, 1.0, 0.0]),
@@ -725,8 +725,8 @@ def test_wrapped_interface_falls_back_to_the_contact_line():
     the far side and the centroid line flips.  The guard keeps the contact line.
     """
     import numpy as np
-    from pdb2print.config import ConnectionParams
-    from pdb2print import connections as cx
+    from printein.config import ConnectionParams
+    from printein import connections as cx
 
     cp = ConnectionParams()
     contact = cx._unit(np.array([1.0, 0.0, 0.0]))
@@ -886,12 +886,12 @@ def test_generate_validation_error_is_json_not_stream():
 
 import numpy as np
 
-from pdb2print import interference
-from pdb2print.chains import Chain
-from pdb2print.config import (
+from printein import interference
+from printein.chains import Chain
+from printein.config import (
     InterferenceRule, MoleculeType, PROBE_RADIUS_MIN_ANG, resolve_surface_grid,
 )
-from pdb2print.representations import _manifold
+from printein.representations import _manifold
 
 OVERLAP = os.path.join(D, "overlap_complex.pdb")
 
@@ -934,7 +934,7 @@ def test_probe_radius_does_not_change_the_size_of_the_part():
     colliding — it only carves into concave pockets.  If this test ever fails,
     the probe radius has become a size knob and the guidance in the UI is wrong.
     """
-    from pdb2print.representations import surface
+    from printein.representations import surface
     atoms, _names = io.load_with_names(BNA)
     chain = chains_mod.split_chains(atoms)[0]
 
@@ -1066,8 +1066,8 @@ def test_magnets_seat_on_an_interface_that_was_interpenetrating():
 
     # And the parts still fit together: carving plus connectors must not have
     # reintroduced interference.
-    from pdb2print import interference
-    from pdb2print.representations import _manifold
+    from printein import interference
+    from printein.representations import _manifold
     mans = [_manifold.from_trimesh(m) for _c, m in report.built]
     assert interference.residual_overlap(mans) < 1.0
 
@@ -1104,7 +1104,7 @@ def test_basepair_rungs_weld_and_survive_the_closing_sweep():
 def test_cartoon_builds_watertight_single_body():
     """1UBQ (mixed α/β) as a cartoon must mesh to one watertight body and vary
     its cross-section with secondary structure (a plain tube would not)."""
-    from pdb2print.config import Representation
+    from printein.config import Representation
     p = PrintParams(protein_representation=Representation.CARTOON,
                     scale_mm_per_angstrom=1.5, min_wall_mm=1.0)
     report = build_all(os.path.join(D, "1ubq.pdb"), p)
@@ -1121,9 +1121,9 @@ def test_cartoon_builds_watertight_single_body():
 def test_cartoon_degrades_to_tube_without_sse():
     """With no assignable secondary structure the builder must still produce a
     watertight solid (a coil tube), never raise."""
-    from pdb2print.representations import cartoon
-    from pdb2print.config import Representation
-    from pdb2print import meshops
+    from printein.representations import cartoon
+    from printein.config import Representation
+    from printein import meshops
     chain = chains_mod.split_chains(io.load_with_names(os.path.join(D, "1ubq.pdb"))[0])[0]
     p = PrintParams(protein_representation=Representation.CARTOON)
     mesh = meshops.repair(cartoon.build(chain, p))
@@ -1158,7 +1158,7 @@ def test_dna_dna_is_never_joined_unless_base_pairing_asked_for_it():
 
 def test_build_can_be_cancelled():
     """``should_cancel`` unwinds the whole build rather than skipping a chain."""
-    from pdb2print.pipeline import BuildCancelled
+    from printein.pipeline import BuildCancelled
     with pytest.raises(BuildCancelled):
         build_all(BNA, _params(), should_cancel=lambda: True)
     # A predicate that never fires leaves the build completely unaffected.
@@ -1169,8 +1169,8 @@ def test_build_can_be_cancelled():
 def test_backbone_and_base_ball_stick_sizes_are_independent():
     """The backbone molecule style has its own atom/bond radii, not the base's."""
     import dataclasses
-    from pdb2print import geometry, meshops
-    from pdb2print.config import BaseStyle, BackboneStyle
+    from printein import geometry, meshops
+    from printein.config import BaseStyle, BackboneStyle
     chain = chains_mod.split_chains(io.load_with_names(BNA)[0])[0]
     base_p = dataclasses.replace(
         _params(), base_style=BaseStyle.SLAB,
@@ -1188,8 +1188,8 @@ def test_backbone_and_base_ball_stick_sizes_are_independent():
 def test_rod_rung_honours_its_thickness_setting():
     """The rod rung is sized by the rung-thickness control, not the tube radius."""
     import dataclasses
-    from pdb2print import geometry, meshops
-    from pdb2print.config import BaseStyle
+    from printein import geometry, meshops
+    from printein.config import BaseStyle
     chain = chains_mod.split_chains(io.load_with_names(BNA)[0])[0]
     base_p = dataclasses.replace(_params(), base_style=BaseStyle.ROD,
                                  min_wall_mm=0.0)
@@ -1206,7 +1206,7 @@ def test_rod_rung_honours_its_thickness_setting():
 # --------------------------------------------------------------------------
 def test_joint_override_parser_is_best_effort():
     """One bad line costs that line and nothing else."""
-    from pdb2print.connections import joint_overrides
+    from printein.connections import joint_overrides
     got = joint_overrides(
         "0\t1\tnone\n"
         "3\t2\tjoin\n"        # written the other way round
@@ -1229,7 +1229,7 @@ def test_joint_overrides_reach_the_cache_key_in_every_branch():
     carve, and that pass runs whether or not the connect switch is on, so the
     field has to survive even the branch that throws the joinery away.
     """
-    from pdb2print import cache
+    from printein import cache
 
     def key(**conn):
         return cache.key_for(BNA, _params(**conn))
@@ -1252,7 +1252,7 @@ def test_empty_joint_overrides_do_not_move_the_cache_key():
     Otherwise adding the field would orphan every entry already in ``cache/``,
     including the pre-generated ones shipped in the repo.
     """
-    from pdb2print import cache
+    from printein import cache
     p = _params(connect=True, use_magnets=True)
     before = cache.key_for(BNA, p)
     p.connections.joint_overrides = ""
@@ -1266,8 +1266,8 @@ def test_bridge_count_reaches_the_cache_key():
     inflate — it never runs the seat search — and wrong for the bridge, which
     uses exactly those two fields to decide how many rods to drop.
     """
-    from pdb2print import cache
-    from pdb2print.config import NoMagnetMethod
+    from printein import cache
+    from printein.config import NoMagnetMethod
 
     def key(n):
         return cache.key_for(BNA, _params(
@@ -1319,8 +1319,8 @@ def test_join_keeps_a_pair_fused_through_the_closing_sweep():
     too.  What is pinned here is the outcome — the two solids still share space
     at the end of the whole pass, and every other pair does not.
     """
-    from pdb2print import interference
-    from pdb2print.representations import _manifold
+    from printein import interference
+    from printein.representations import _manifold
 
     baseline = build_all(OVERLAP, _params(connect=True, use_magnets=True))
     mans = [_manifold.from_trimesh(m) for _c, m in baseline.built]
@@ -1366,7 +1366,7 @@ def test_split_chains_numbers_every_chain_in_source_order():
 
 
 def test_excluded_chain_parser_is_best_effort():
-    from pdb2print.chains import parse_excluded
+    from printein.chains import parse_excluded
     assert parse_excluded("0, 2 ,x,,3\n5") == {0, 2, 3, 5}
     assert parse_excluded("") == set()
     assert parse_excluded(None) == set()
@@ -1381,7 +1381,7 @@ def test_excluding_a_chain_leaves_the_others_alone():
     printed half a model in matching filament.
     """
     import dataclasses
-    from pdb2print import export
+    from printein import export
 
     full = build_all(OVERLAP, _params())
     assert len(full.built) >= 3
@@ -1444,7 +1444,7 @@ def test_excluding_every_chain_is_refused():
 def test_exclude_chains_reaches_the_cache_key():
     """It changes which objects exist, so it can never be merged away."""
     import dataclasses as dc
-    from pdb2print import cache
+    from printein import cache
     p = _params()
     plain = cache.key_for(BNA, p)
     assert cache.key_for(BNA, dc.replace(p, exclude_chains="0")) != plain
@@ -1463,7 +1463,7 @@ def test_cache_version_is_part_of_every_key():
     exactly those, and would simply not appear on the popular structures the
     shipped entries exist for.
     """
-    from pdb2print import cache
+    from printein import cache
     p = _params()
     before = cache.key_for(BNA, p)
     old = cache.CACHE_VERSION
@@ -1484,7 +1484,7 @@ def test_a_cache_hit_keeps_the_colours_the_build_gave_it():
     off across the board, visibly, the moment the stand appeared.
     """
     import dataclasses
-    from pdb2print import cache, export
+    from printein import cache, export
 
     report = build_all(OVERLAP, dataclasses.replace(
         _params(), exclude_chains="0"))
@@ -1507,9 +1507,9 @@ def test_overlap_mode_fuses_what_touches_and_names_what_does_not():
     close — there is no overlap to keep — so those are reported rather than
     quietly left loose.
     """
-    from pdb2print.config import NoMagnetMethod
-    from pdb2print import interference
-    from pdb2print.representations import _manifold
+    from printein.config import NoMagnetMethod
+    from printein import interference
+    from printein.representations import _manifold
 
     report = build_all(OVERLAP, _params(
         connect=True, no_magnet_method=NoMagnetMethod.OVERLAP))
@@ -1544,9 +1544,9 @@ def test_bridge_halves_weld_rather_than_meet_on_a_plane():
     The weld is entirely inside the peg's own cylinder, so the shape does not
     change — which is what the upper bound here is for.
     """
-    from pdb2print import interference
-    from pdb2print.representations import _manifold
-    from pdb2print.config import NoMagnetMethod
+    from printein import interference
+    from printein.representations import _manifold
+    from printein.config import NoMagnetMethod
 
     report = build_all(COMPLEX, _params(
         connect=True, no_magnet_method=NoMagnetMethod.BRIDGE,
@@ -1597,7 +1597,7 @@ def _ubq_chain():
 def test_hbond_detector_finds_the_ubiquitin_sheet():
     """The detector must find the β-hairpin everyone knows is in 1UBQ, and must
     never let proline donate."""
-    from pdb2print.representations import hbonds
+    from printein.representations import hbonds
     chain = _ubq_chain()
     pairs = hbonds.backbone_hbonds(chain)
     assert pairs, "no backbone hydrogen bonds found in 1UBQ"
@@ -1616,7 +1616,7 @@ def test_hbond_detector_finds_the_ubiquitin_sheet():
 
 
 def _residue_pairs(chain):
-    from pdb2print.representations.tube_slab import _residue_iter
+    from printein.representations.tube_slab import _residue_iter
     for name, res in _residue_iter(chain.atoms):
         yield name, res
 
@@ -1628,8 +1628,8 @@ def test_hbond_modes_are_nested_subsets():
     two middle modes drifting apart from the third once someone edits the
     classifier.
     """
-    from pdb2print.config import HBondMode, Representation
-    from pdb2print.representations import cartoon
+    from printein.config import HBondMode, Representation
+    from printein.representations import cartoon
     chain = _ubq_chain()
     p = PrintParams(protein_representation=Representation.CARTOON)
     ca, _c, _o = cartoon._ca_backbone(chain)
@@ -1657,8 +1657,8 @@ def test_cartoon_hbonds_off_returns_the_bare_ribbon():
     same faces.  The cache key depends on it: ``canonical_params`` drops the
     field when it is off, so every cartoon entry already in ``cache/`` is served
     for this build."""
-    from pdb2print.config import HBondMode, Representation
-    from pdb2print.representations import cartoon
+    from printein.config import HBondMode, Representation
+    from printein.representations import cartoon
     chain = _ubq_chain()
     p = PrintParams(protein_representation=Representation.CARTOON)
     assert p.cartoon_hbonds == HBondMode.NONE
@@ -1674,8 +1674,8 @@ def test_cartoon_hbonds_off_returns_the_bare_ribbon():
 def test_cartoon_hbonds_off_is_dropped_from_the_cache_key():
     """The field must not appear in the canonical params when it is off, or
     every pre-generated cartoon entry stops being reachable."""
-    from pdb2print.cache import canonical_params
-    from pdb2print.config import HBondMode, Representation
+    from printein.cache import canonical_params
+    from printein.config import HBondMode, Representation
     off = canonical_params(PrintParams(
         protein_representation=Representation.CARTOON))
     assert "cartoon_hbonds" not in off
@@ -1692,9 +1692,9 @@ def test_cartoon_hbonds_off_is_dropped_from_the_cache_key():
 
 def test_cartoon_hbonds_on_stays_watertight_and_adds_material():
     """Struts must fuse into one watertight solid, not sit beside it."""
-    from pdb2print.config import HBondMode, Representation
-    from pdb2print.representations import cartoon
-    from pdb2print import meshops
+    from printein.config import HBondMode, Representation
+    from printein.representations import cartoon
+    from printein import meshops
     chain = _ubq_chain()
     base = PrintParams(protein_representation=Representation.CARTOON,
                        scale_mm_per_angstrom=1.5, min_wall_mm=1.0)
@@ -1716,7 +1716,7 @@ def test_strut_end_lies_flat_against_the_ribbon_it_lands_on():
     """A strut running in the plane of a ribbon must be squashed to the ribbon's
     own half-thickness, and one leaving through the face must stay round."""
     import numpy as np
-    from pdb2print.representations import cartoon
+    from printein.representations import cartoon
     hw, ht, r = 2.0, 0.6, 0.5
     normal = np.array([0.0, 0.0, 1.0])
 
@@ -1744,7 +1744,7 @@ def test_strut_anchors_leave_a_ribbon_by_the_edge_facing_the_partner():
     """A sheet bond runs sideways, so it has to start at the side of the plank —
     and at the side the partner is on, not the other one."""
     import numpy as np
-    from pdb2print.representations import cartoon
+    from printein.representations import cartoon
     centre = np.zeros(3)
     w = np.array([1.0, 0.0, 0.0])          # the ribbon's width axis
     hw, ht = 2.0, 0.6                      # a flat plank
@@ -1774,7 +1774,7 @@ def test_strut_anchors_leave_a_ribbon_by_the_edge_facing_the_partner():
 def test_strut_solid_is_closed_and_stays_between_its_ends():
     """The ends sit on the centre-line points; nothing may reach past them."""
     import numpy as np
-    from pdb2print.representations import cartoon
+    from printein.representations import cartoon
     a, b, r = np.zeros(3), np.array([0.0, 0.0, 10.0]), 0.5
     normal = np.array([1.0, 0.0, 0.0])
     d = np.array([0.0, 0.0, 1.0])
@@ -1793,7 +1793,7 @@ def test_strut_solid_is_closed_and_stays_between_its_ends():
 def test_pdb_ids_are_accepted_in_both_formats():
     """Both spellings are valid PDB IDs and always will be. The 4-character form
     is the one that comes out, because an entry that has one keeps it."""
-    from pdb2print.io import canonical_pdb_id, looks_like_pdb_id
+    from printein.io import canonical_pdb_id, looks_like_pdb_id
 
     # 4-character, however it was typed.
     assert canonical_pdb_id("1ubq") == "1UBQ"
@@ -1820,7 +1820,7 @@ def test_pdb_ids_are_accepted_in_both_formats():
         assert not looks_like_pdb_id(junk or "")
 
     # cache.is_cacheable rides on this: an upload must never look like an ID.
-    from pdb2print.cache import is_cacheable
+    from printein.cache import is_cacheable
     assert is_cacheable("1UBQ") and is_cacheable("pdb_1000axyz")
     assert not is_cacheable("/tmp/something/mystructure.pdb")
 
@@ -1828,8 +1828,8 @@ def test_pdb_ids_are_accepted_in_both_formats():
 def test_both_spellings_of_an_entry_share_one_cache_key():
     """Otherwise the same model is built twice, stored twice, and neither copy
     is ever served to someone who spelled it the other way."""
-    from pdb2print.cache import key_for
-    from pdb2print.config import Representation
+    from printein.cache import key_for
+    from printein.config import Representation
     p = PrintParams(protein_representation=Representation.CARTOON)
 
     same = {key_for(s, p) for s in ("1UBQ", "1ubq", "pdb_00001ubq",
@@ -1847,8 +1847,8 @@ def test_existing_cache_keys_do_not_move():
     format would silently orphan every build the project has ever cached."""
     import hashlib
     import json
-    from pdb2print.cache import key_for, canonical_params, CACHE_VERSION
-    from pdb2print.config import Representation
+    from printein.cache import key_for, canonical_params, CACHE_VERSION
+    from printein.config import Representation
 
     p = PrintParams(protein_representation=Representation.CARTOON)
     # The expression key_for used before extended IDs existed.
@@ -1877,7 +1877,7 @@ def test_a_bad_id_says_what_a_good_one_looks_like():
 # --------------------------------------------------------------------------
 def test_joint_override_parser_accepts_a_count():
     """A mode may be a number, and only a plain in-range number."""
-    from pdb2print.connections import joint_overrides
+    from printein.connections import joint_overrides
     got = joint_overrides(
         "0\t1\t3\n"
         "2\t3\t01\n"          # canonicalised, so it hashes as one thing
@@ -1929,7 +1929,7 @@ def test_a_per_pair_count_is_clamped_to_what_the_kind_takes():
     sort of pair they name.  Five on a DNA interface is two, the same way five
     on a ligand is one.
     """
-    from pdb2print.connections import MAX_JOINT_COUNT
+    from printein.connections import MAX_JOINT_COUNT
     assert MAX_JOINT_COUNT["ligand"] == 1
 
     base = build_all(COMPLEX, _params(
@@ -1969,14 +1969,14 @@ def test_a_count_of_zero_by_hand_is_the_same_as_none():
 # Magnets on ligands
 # --------------------------------------------------------------------------
 def _fake_chain(mtype):
-    from pdb2print.chains import Chain
-    from pdb2print.config import MoleculeType
+    from printein.chains import Chain
+    from printein.config import MoleculeType
     return Chain(chain_id="X", atoms=None, mtype=getattr(MoleculeType, mtype))
 
 
 def test_a_ligand_is_offered_a_joint_only_when_asked():
     """One gate, four call sites, and the flag reaches exactly one of them."""
-    from pdb2print.connections import _joinable
+    from printein.connections import _joinable
     lig, prot, dna = (_fake_chain("LIGAND"), _fake_chain("PROTEIN"),
                       _fake_chain("NUCLEIC"))
 
@@ -1997,7 +1997,7 @@ def test_every_ligand_style_may_be_offered_a_magnet():
     material for a seat is a geometry question, and the footprint, fill and
     depth tests already answer it.
     """
-    from pdb2print.config import LigandStyle, MAGNETABLE_LIGAND_STYLES
+    from printein.config import LigandStyle, MAGNETABLE_LIGAND_STYLES
 
     assert MAGNETABLE_LIGAND_STYLES == frozenset(LigandStyle)
     for style in LigandStyle:
@@ -2006,7 +2006,7 @@ def test_every_ligand_style_may_be_offered_a_magnet():
 
 def test_ligand_magnets_need_every_one_of_their_four_conditions():
     """The switch alone is not enough, and the joint loop is what reads it."""
-    from pdb2print.config import (
+    from printein.config import (
         LigandStyle, NoMagnetMethod, MAGNETABLE_LIGAND_STYLES)
 
     def offered(**kw):
@@ -2042,8 +2042,8 @@ def test_the_narrowest_part_warning_skips_a_ligand_it_cannot_apply_to():
     part that could not be given a magnet under any setting.
     """
     import trimesh
-    from pdb2print.connections import _socket_scale_note
-    from pdb2print.config import ConnectionParams
+    from printein.connections import _socket_scale_note
+    from printein.config import ConnectionParams
 
     big = trimesh.creation.box(extents=(40.0, 40.0, 40.0))
     small = trimesh.creation.box(extents=(3.0, 8.0, 8.0))
@@ -2068,8 +2068,8 @@ def _synthetic_ligand(n=10, spacing=1.5):
     """
     import biotite.structure as struc
     import numpy as np
-    from pdb2print.chains import Chain
-    from pdb2print.config import MoleculeType
+    from printein.chains import Chain
+    from printein.config import MoleculeType
 
     atoms = struc.AtomArray(n)
     atoms.coord = np.array([[i * spacing, 0.0, 0.0] for i in range(n)], float)
@@ -2090,8 +2090,8 @@ def test_a_surface_ligand_has_its_own_probe_and_padding():
     size of what it is bound to, so one pair of numbers could not describe both.
     """
     import dataclasses
-    from pdb2print import geometry, meshops
-    from pdb2print.config import LigandStyle
+    from printein import geometry, meshops
+    from printein.config import LigandStyle
 
     # Built here rather than read from a fixture: none of the bundled
     # structures carries a ligand past the six-heavy-atom floor, and what this
@@ -2116,8 +2116,8 @@ def test_a_surface_ligand_has_its_own_probe_and_padding():
 
 def test_the_two_surface_pairs_are_keyed_apart():
     """Each pair is in the key exactly where it is read, and nowhere else."""
-    from pdb2print import cache
-    from pdb2print.config import LigandStyle, Representation
+    from printein import cache
+    from printein.config import LigandStyle, Representation
 
     def key(**kw):
         p = PrintParams(protein_representation=Representation.CARTOON,
@@ -2143,8 +2143,8 @@ def test_the_two_surface_pairs_are_keyed_apart():
 
 def test_ligand_magnets_move_the_key_only_where_they_are_read():
     """Off must hash as it always did, or every shipped cache entry is orphaned."""
-    from pdb2print import cache
-    from pdb2print.config import LigandStyle
+    from printein import cache
+    from printein.config import LigandStyle
 
     def key(style=LigandStyle.SURFACE, **conn):
         p = _params(**conn)
@@ -2196,16 +2196,16 @@ def test_write_stl_zip_removes_its_scratch_directory(tmp_path):
     import glob
     import tempfile as _tempfile
     import trimesh
-    from pdb2print import export
+    from printein import export
 
     class _Chain:
         def label(self):
             return "chain_A_protein"
 
     built = [(_Chain(), trimesh.creation.box(extents=(1.0, 1.0, 1.0)))]
-    before = set(glob.glob(os.path.join(_tempfile.gettempdir(), "pdb2print_stl_*")))
+    before = set(glob.glob(os.path.join(_tempfile.gettempdir(), "printein_stl_*")))
     out = export.write_stl_zip(built, str(tmp_path / "chains.zip"))
-    after = set(glob.glob(os.path.join(_tempfile.gettempdir(), "pdb2print_stl_*")))
+    after = set(glob.glob(os.path.join(_tempfile.gettempdir(), "printein_stl_*")))
 
     assert os.path.isfile(out)
     assert after == before, f"leaked {after - before}"
@@ -2219,13 +2219,13 @@ def test_output_root_has_a_stable_name():
     name is what lets the sweep collect it.
     """
     import server
-    assert os.path.basename(server.OUTPUT_ROOT) == "pdb2print_out"
+    assert os.path.basename(server.OUTPUT_ROOT) == "printein_out"
     assert os.path.isdir(server.OUTPUT_ROOT)
 
 
 def test_sweep_stale_temp_dirs_takes_old_siblings_and_spares_the_rest(monkeypatch,
                                                                      tmp_path):
-    """Old ``pdb2print_*`` siblings go; the live root and anything recent stay."""
+    """Old ``printein_*`` siblings go; the live root and anything recent stay."""
     import tempfile as _tempfile
     import server
 
@@ -2233,10 +2233,10 @@ def test_sweep_stale_temp_dirs_takes_old_siblings_and_spares_the_rest(monkeypatc
     fake_tmp.mkdir()
     monkeypatch.setattr(_tempfile, "gettempdir", lambda: str(fake_tmp))
 
-    old_out = fake_tmp / "pdb2print_out_abcd1234"     # a previous process's root
-    old_stl = fake_tmp / "pdb2print_stl_deadbeef"     # a leaked STL scratch dir
-    old_fetch = fake_tmp / "pdb2print_xyz"            # a leaked RCSB download
-    fresh = fake_tmp / "pdb2print_stl_fresh"          # someone is using this now
+    old_out = fake_tmp / "printein_out_abcd1234"     # a previous process's root
+    old_stl = fake_tmp / "printein_stl_deadbeef"     # a leaked STL scratch dir
+    old_fetch = fake_tmp / "printein_xyz"            # a leaked RCSB download
+    fresh = fake_tmp / "printein_stl_fresh"          # someone is using this now
     other = fake_tmp / "not_ours"                     # nothing to do with us
     for d in (old_out, old_stl, old_fetch, fresh, other):
         d.mkdir()
@@ -2247,7 +2247,7 @@ def test_sweep_stale_temp_dirs_takes_old_siblings_and_spares_the_rest(monkeypatc
         os.utime(d, (stale, stale))
 
     # The live root is old too, and must still survive on identity alone.
-    live = fake_tmp / "pdb2print_out"
+    live = fake_tmp / "printein_out"
     live.mkdir()
     os.utime(live, (stale, stale))
     monkeypatch.setattr(server, "OUTPUT_ROOT", str(live))
@@ -2258,7 +2258,7 @@ def test_sweep_stale_temp_dirs_takes_old_siblings_and_spares_the_rest(monkeypatc
     assert not old_out.exists() and not old_stl.exists() and not old_fetch.exists()
     assert fresh.exists(), "a directory inside the TTL is in use"
     assert live.exists(), "the live output root must never be swept"
-    assert other.exists(), "only pdb2print_* is ours to delete"
+    assert other.exists(), "only printein_* is ours to delete"
 
 
 def test_cache_says_so_when_it_stops_storing_on_a_full_disk(tmp_path, caplog):
@@ -2268,13 +2268,13 @@ def test_cache_says_so_when_it_stops_storing_on_a_full_disk(tmp_path, caplog):
     slow. The transition is logged in both directions now.
     """
     import logging
-    from pdb2print import cache as cache_mod
+    from printein import cache as cache_mod
 
     c = cache_mod.Cache(root=str(tmp_path))
     monkey = {"free": cache_mod.MIN_FREE_BYTES // 2}
     c.free_bytes = lambda: monkey["free"]
 
-    with caplog.at_level(logging.WARNING, logger="pdb2print.cache"):
+    with caplog.at_level(logging.WARNING, logger="printein.cache"):
         assert c.has_headroom() is False
         assert c.has_headroom() is False          # logged once, not per build
         assert sum("not storing new builds" in r.message for r in caplog.records) == 1
@@ -2296,7 +2296,7 @@ def test_a_joined_pair_keeps_its_row_when_the_fit_pass_is_off():
     it had. The row vanished, the panel dropped the override with it, and the
     next Generate silently put the magnet back.
     """
-    from pdb2print.config import InterferenceRule
+    from printein.config import InterferenceRule
 
     p = _params(connect=True, use_magnets=True, joint_overrides="2\t3\tjoin")
     p.resolve_interference = InterferenceRule.NONE
@@ -2311,7 +2311,7 @@ def test_a_joined_pair_keeps_its_row_when_the_fit_pass_is_off():
 
 def test_a_hand_set_joint_survives_every_assembly_mode():
     """The backstop is per build, not per mode, so a new mode cannot lose one."""
-    from pdb2print.config import InterferenceRule, NoMagnetMethod
+    from printein.config import InterferenceRule, NoMagnetMethod
 
     def row(**kw):
         mutate = kw.pop("mutate", None)

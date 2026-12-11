@@ -1,8 +1,8 @@
-"""Gradio front-end for pdb2print.
+"""Gradio front-end for printein.
 
 This module is intentionally thin: it collects parameters, calls
-``pdb2print.pipeline.build_all``, and wires the results to download widgets.
-All geometry lives in the ``pdb2print`` package so this file can be swapped for
+``printein.pipeline.build_all``, and wires the results to download widgets.
+All geometry lives in the ``printein`` package so this file can be swapped for
 a WASM shim later without touching the core.
 """
 
@@ -13,11 +13,11 @@ import tempfile
 
 import gradio as gr
 
-from pdb2print.config import (
+from printein.config import (
     PrintParams, Representation, MinWallMode, BaseStyle, BackboneStyle,
 )
-from pdb2print.pipeline import build_all
-from pdb2print import export
+from printein.pipeline import build_all
+from printein import export
 
 
 REPRESENTATION_CHOICES = [Representation.SURFACE.value, Representation.TUBE_SLAB.value]
@@ -63,8 +63,8 @@ def _run(source_id, uploaded_file, scale, grid_spacing, min_wall, min_wall_mode,
 
     report = build_all(source, params, progress=lambda f, m: progress(f, desc=m))
 
-    out_dir = tempfile.mkdtemp(prefix="pdb2print_out_")
-    stem = os.path.join(out_dir, "pdb2print")
+    out_dir = tempfile.mkdtemp(prefix="printein_out_")
+    stem = os.path.join(out_dir, "printein")
 
     glb_path = export.write_glb(report.built, stem + ".glb")
     stl_zip = export.write_stl_zip(report.built, stem + "_chains_stl.zip")
@@ -186,11 +186,11 @@ def _molecule_active(base_style_val, backbone_style_val):
 
 
 def build_ui():
-    with gr.Blocks(title="pdb2print") as demo:
+    with gr.Blocks(title="printein") as demo:
 
         # ---- top bar: wordmark · PDB id · generate --------------------------
         with gr.Row(elem_classes="p2p-topbar"):
-            gr.Markdown("# pdb2print", elem_classes="p2p-word")
+            gr.Markdown("# printein", elem_classes="p2p-word")
             source_id = gr.Textbox(
                 placeholder="PDB ID, e.g. 1ZAA", value="1UBQ",
                 show_label=False, container=False, scale=3,

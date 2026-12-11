@@ -1,7 +1,7 @@
 """End-to-end pipeline tests.
 
 The default run uses a bundled tiny structure so tests work offline.  Pass
-``--rcsb`` (or set ``PDB2PRINT_TEST_RCSB=1``) to additionally exercise the RCSB
+``--rcsb`` (or set ``PRINTEIN_TEST_RCSB=1``) to additionally exercise the RCSB
 fetch path on the recommended test IDs: 1UBQ (protein), 1BNA (DNA), 1ZAA
 (protein-DNA complex).
 """
@@ -12,15 +12,15 @@ import os
 import numpy as np
 import pytest
 
-from pdb2print.config import PrintParams, Representation, MinWallMode
-from pdb2print import chains as chains_mod, geometry, meshops, export
-from pdb2print.pipeline import build_all
+from printein.config import PrintParams, Representation, MinWallMode
+from printein import chains as chains_mod, geometry, meshops, export
+from printein.pipeline import build_all
 
 
 HERE = os.path.dirname(__file__)
 TINY_PDB = os.path.join(HERE, "data", "tiny.pdb")
 
-RUN_RCSB = os.environ.get("PDB2PRINT_TEST_RCSB") == "1"
+RUN_RCSB = os.environ.get("PRINTEIN_TEST_RCSB") == "1"
 
 
 def _fast_params(**kw):
@@ -57,7 +57,7 @@ def test_min_wall_thickens_tube_slab_parametrically():
     it had no way to move.  min-wall was never broken; the test was aiming at a
     control that had been disconnected from it.
     """
-    from pdb2print.representations import tube_slab
+    from printein.representations import tube_slab
     chain = chains_mod.split_chains(_load(TINY_PDB))[0]
 
     def solid(min_wall):
@@ -95,7 +95,7 @@ def test_exports_write_files(tmp_path):
         pytest.skip("lib3mf not installed")
 
 
-@pytest.mark.skipif(not RUN_RCSB, reason="set PDB2PRINT_TEST_RCSB=1 to run")
+@pytest.mark.skipif(not RUN_RCSB, reason="set PRINTEIN_TEST_RCSB=1 to run")
 @pytest.mark.parametrize("pdb_id", ["1UBQ", "1BNA", "1ZAA"])
 def test_rcsb_ids(pdb_id):
     report = build_all(pdb_id, _fast_params(grid_spacing_mm=1.0))
@@ -105,5 +105,5 @@ def test_rcsb_ids(pdb_id):
 
 
 def _load(path):
-    from pdb2print import io
+    from printein import io
     return io.load_file(path)

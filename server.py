@@ -1,7 +1,7 @@
-"""Thin FastAPI layer for pdb2print.
+"""Thin FastAPI layer for printein.
 
 Serves the static front end in ``frontend/`` and wraps the existing geometry
-pipeline. All geometry lives in the ``pdb2print`` package; this module only
+pipeline. All geometry lives in the ``printein`` package; this module only
 maps HTTP form fields to :class:`PrintParams`, calls ``build_all``, writes the
 export files, and returns their URLs. Run with::
 
@@ -29,17 +29,18 @@ from fastapi import FastAPI, Form, Request, UploadFile
 from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 
-from pdb2print.config import (
+from printein.config import (
     PrintParams, Representation, MinWallMode, BaseStyle, BackboneStyle,
     ConnectionParams, NoMagnetMethod, MagnetShape, StandParams, ColumnShape,
-    PlaqueRelief, PlaqueFont,
-    MoleculeType, LigandStyle, HBondMode, color_for_index, _palette_index,
+    PlateShape, PlaqueRelief, PlaqueFont,
+    MoleculeType, LigandStyle, BuriedLigandMode, SplitBlockingMode, HBondMode,
+    color_for_index, ligand_legend_color, _palette_index,
 )
-from pdb2print.io import canonical_pdb_id
-from pdb2print.pipeline import build_all, BuildCancelled
-from pdb2print import export
-from pdb2print import cache as cache_mod
-from pdb2print.cache import Cache, DEFAULT_CACHE_DIR
+from printein.io import canonical_pdb_id
+from printein.pipeline import build_all, BuildCancelled
+from printein import export
+from printein import cache as cache_mod
+from printein.cache import Cache, DEFAULT_CACHE_DIR
 
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -54,6 +55,7 @@ mimetypes.add_type("model/gltf-binary", ".glb")
 # The guide's screenshots. Same gap in the slim image's table, and a
 # picture served as text/plain is one a nosniff browser refuses to draw.
 mimetypes.add_type("image/webp", ".webp")
+mimetypes.add_type("font/woff2", ".woff2")
 
 # Every generation writes its outputs into a fresh sub-directory here, which is
 # served read-only at /files/<token>/... for both <model-viewer> and downloads.
@@ -66,24 +68,24 @@ mimetypes.add_type("image/webp", ".webp")
 # orphans had collected there by 2026-09-02, which filled the disk and took the
 # site down. One stable root means the TTL sweep below also collects whatever a
 # previous process left behind.
-OUTPUT_ROOT = os.path.join(tempfile.gettempdir(), "pdb2print_out")
+OUTPUT_ROOT = os.path.join(tempfile.gettempdir(), "printein_out")
 os.makedirs(OUTPUT_ROOT, exist_ok=True)
 
 # The build cache. Shipped entries live in the repo and survive a restart, which
 # the temp directory above deliberately does not.
 #
-# PDB2PRINT_CACHE_RO=1 turns off writing on misses. Set it wherever the disk is
+# PRINTEIN_CACHE_RO=1 turns off writing on misses. Set it wherever the disk is
 # ephemeral (a free Space resets on every cold start): the pre-generated entries
 # are still served, and a miss is simply rebuilt each time rather than written to
 # a filesystem that will throw the result away anyway.
-CACHE_DIR = os.environ.get("PDB2PRINT_CACHE_DIR", DEFAULT_CACHE_DIR)
-CACHE_READ_ONLY = os.environ.get("PDB2PRINT_CACHE_RO", "").strip().lower() in {
+CACHE_DIR = os.environ.get("PRINTEIN_CACHE_DIR", DEFAULT_CACHE_DIR)
+CACHE_READ_ONLY = os.environ.get("PRINTEIN_CACHE_RO", "").strip().lower() in {
     "1", "true", "on", "yes"}
 
 
 def _cache_max_bytes():
-    """Cache ceiling from PDB2PRINT_CACHE_MAX_GB, or the module default."""
-    raw = os.environ.get("PDB2PRINT_CACHE_MAX_GB", "").strip()
+    """Cache ceiling from PRINTEIN_CACHE_MAX_GB, or the module default."""
+    raw = os.environ.get("PRINTEIN_CACHE_MAX_GB", "").strip()
     if not raw:
         return None
     try:
@@ -173,9 +175,9 @@ _STARTED = time.time()
 #: visitor gives up is the illusion that something is happening — which is why
 #: the wait reports a position rather than showing a frozen bar.
 #:
-#: Raise it with PDB2PRINT_MAX_BUILDS on a box with cores to spare.
+#: Raise it with PRINTEIN_MAX_BUILDS on a box with cores to spare.
 def _max_builds() -> int:
-    raw = os.environ.get("PDB2PRINT_MAX_BUILDS", "").strip()
+    raw = os.environ.get("PRINTEIN_MAX_BUILDS", "").strip()
     if not raw:
         return 1
     try:
@@ -267,7 +269,7 @@ def _build_pool() -> ThreadPoolExecutor:
     global _BUILD_POOL
     if _BUILD_POOL is None:
         _BUILD_POOL = ThreadPoolExecutor(
-            max_workers=_max_builds() + 1, thread_name_prefix="pdb2print-build")
+            max_workers=_max_builds() + 1, thread_name_prefix="printein-build")
     return _BUILD_POOL
 
 
@@ -280,7 +282,7 @@ def _preview_pool() -> ThreadPoolExecutor:
     global _PREVIEW_POOL
     if _PREVIEW_POOL is None:
         _PREVIEW_POOL = ThreadPoolExecutor(
-            max_workers=2, thread_name_prefix="pdb2print-preview")
+            max_workers=2, thread_name_prefix="printein-preview")
     return _PREVIEW_POOL
 
 
@@ -469,7 +471,7 @@ class _ImmutableStatic(StaticFiles):
         return response
 
 
-app = FastAPI(title="pdb2print")
+app = FastAPI(title="printein")
 app.mount("/files", StaticFiles(directory=OUTPUT_ROOT), name="files")
 app.mount("/cache", _ImmutableStatic(directory=CACHE_DIR), name="cache")
 _VENDOR_DIR = os.path.join(FRONTEND_DIR, "vendor")
@@ -612,8 +614,8 @@ def health() -> JSONResponse:
     """
     import dataclasses
 
-    from pdb2print import config as cfg, typeset
-    from pdb2print.pipeline import BuildReport
+    from printein import config as cfg, typeset
+    from printein.pipeline import BuildReport
 
     def version(name: str) -> str:
         try:
@@ -693,7 +695,8 @@ def health() -> JSONResponse:
 def _error_payload(message: str) -> dict:
     """The standard failure JSON shape (matches the streamed result event)."""
     return {"ok": False, "warning": message, "report": message,
-            "glb_url": None, "threemf_url": None, "stl_url": None, "chains": []}
+            "glb_url": None, "threemf_url": None, "stl_url": None,
+            "separated_url": None, "assembly_guide_url": None, "chains": []}
 
 
 def _bool(x) -> bool:
@@ -708,7 +711,7 @@ _SAFE_STEM = re.compile(r"[^A-Za-z0-9._-]+")
 
 
 def _download_stem(source: str, params: PrintParams) -> str:
-    """A descriptive base filename for this build, e.g. ``1zaa_pdb2print_1p5mm``.
+    """A descriptive base filename for this build, e.g. ``1zaa_printein_1p5mm``.
 
     Downloads used to land in the user's folder as ``out.3mf`` / ``out_stl.zip``
     for every structure, which is useless the moment you have built more than
@@ -723,14 +726,25 @@ def _download_stem(source: str, params: PrintParams) -> str:
     stem = canonical_pdb_id(source) or os.path.splitext(os.path.basename(source))[0]
     stem = _SAFE_STEM.sub("_", stem).strip("._-").lower()[:40] or "model"
     scale = f"{params.scale_mm_per_angstrom:g}".replace(".", "p")
-    return f"{stem}_pdb2print_{scale}mm"
+    return f"{stem}_printein_{scale}mm"
 
 
 def _map_connections(fields: dict) -> ConnectionParams:
     """Build a :class:`ConnectionParams` from the (small) connection form fields."""
+    def _clamp_f(val, lo, hi, default):
+        try:
+            v = float(val)
+        except (TypeError, ValueError):
+            return default
+        return max(lo, min(hi, v))
+
     return ConnectionParams(
         connect=_bool(fields.get("connect", False)),
         use_magnets=_bool(fields.get("use_magnets", False)),
+        use_snap_locks=_bool(fields.get("use_snap_locks", False)),
+        snap_diameter_mm=_clamp_f(fields.get("snap_diameter", 4.5), 1.6, 12.0, 4.5),
+        snap_length_mm=_clamp_f(fields.get("snap_length", 4.0), 2.2, 12.0, 4.0),
+        snap_clearance_mm=_clamp_f(fields.get("snap_clearance", 0.2), 0.05, 0.8, 0.2),
         no_magnet_method=NoMagnetMethod(fields.get("no_magnet_method", "inflate")),
         connector_diameter_mm=(_bounded(fields, "connector_diameter")
                                if "connector_diameter" in fields else 4.0),
@@ -756,6 +770,8 @@ def _map_connections(fields: dict) -> ConnectionParams:
 
 def _map_params(fields: dict) -> PrintParams:
     """Map raw HTTP form fields to a :class:`PrintParams` (may raise ValueError)."""
+    sel_lig = str(fields.get("selected_ligands", "") or "")[:4000]
+    inc_lig = _bool(fields.get("include_ligands", False)) or bool(sel_lig.strip())
     return PrintParams(
         scale_mm_per_angstrom=_bounded(fields, "scale"),
         grid_spacing_mm=_bounded(fields, "grid_spacing"),
@@ -785,7 +801,8 @@ def _map_params(fields: dict) -> PrintParams:
         # Defaults to False when the field is absent, matching the checkbox: a
         # caller that says nothing about ligands gets the plain structure, which is
         # both the old behaviour and the conservative one.
-        include_ligands=_bool(fields.get("include_ligands", False)),
+        include_ligands=inc_lig,
+        selected_ligands=sel_lig,
         # Capped like every other free-text field that reaches the builder. A
         # few characters per chain, and a structure has tens at most.
         exclude_chains=str(fields.get("exclude_chains", "") or "")[:2000],
@@ -795,6 +812,11 @@ def _map_params(fields: dict) -> PrintParams:
         # branch is only reached by a caller that omits the field entirely.
         ligand_bond_mm=float(fields.get("ligand_bond", 1.4)),
         ligand_vdw_scale=float(fields.get("ligand_vdw_scale", 1.0)),
+        ligand_cpk=_bool(fields.get("ligand_cpk", False)),
+        buried_ligand_mode=BuriedLigandMode(
+            fields.get("buried_ligand_mode", "warn") or "warn"),
+        split_blocking_mode=SplitBlockingMode(
+            fields.get("split_blocking_mode", "warn") or "warn"),
         # Bounded like the polymer's pair, and defaulted to the same numbers, so
         # a caller that says nothing about them builds what it always built.
         ligand_probe_radius_ang=(_bounded(fields, "ligand_probe_radius")
@@ -847,7 +869,7 @@ def _sweep_output_root(now: Optional[float] = None) -> int:
 
 
 def _sweep_stale_temp_dirs(now: Optional[float] = None) -> int:
-    """Remove ``pdb2print_*`` temp directories left by an earlier process.
+    """Remove ``printein_*`` temp directories left by an earlier process.
 
     Three things put them there. Until 2026-09-02 ``OUTPUT_ROOT`` was a fresh
     ``mkdtemp`` per process, so every restart orphaned a whole tree of build
@@ -872,7 +894,7 @@ def _sweep_stale_temp_dirs(now: Optional[float] = None) -> int:
     except OSError:
         return 0
     for name in names:
-        if not name.startswith("pdb2print_"):
+        if not name.startswith("printein_"):
             continue
         path = os.path.join(root, name)
         try:
@@ -923,6 +945,74 @@ _RECENT_MAX = 2
 #: preview — but it does mean "add a stand to a cached model" can cost the
 #: previous build its place, and a stand on *that* one would then rebuild.
 _RECENT_TOKENS = 64
+
+# Sources for on-demand "Split parts .zip" downloads (covers both plain builds
+# and display-stand builds, plus cache hits reopened lazily on first click).
+_SEPARATED_SOURCES: "OrderedDict[str, dict]" = OrderedDict()
+_SEPARATED_MAX = 4
+
+
+def _clamp_spacing(val) -> float:
+    try:
+        v = float(val)
+    except (TypeError, ValueError):
+        return 10.0
+    return max(2.0, min(40.0, v))
+
+
+def _clamp_overhang(val) -> float:
+    try:
+        v = float(val)
+    except (TypeError, ValueError):
+        return 45.0
+    return max(30.0, min(65.0, v))
+
+
+def _remember_separated_source(export_token: str, stem: str, out_dir: str,
+                               built=None, hit: Optional[dict] = None,
+                               source: str = "", gap_mm: float = 10.0,
+                               auto_orient: bool = True,
+                               overhang_deg: float = 45.0,
+                               connections=None, markers=None,
+                               params=None,
+                               base_built=None,
+                               base_connections=None,
+                               base_markers=None,
+                               has_stand: bool = False,
+                               build_token: str = "") -> None:
+    with _RECENT_LOCK:
+        _SEPARATED_SOURCES[export_token] = {
+            "stem": stem,
+            "out_dir": out_dir,
+            "built": built,
+            "base_built": built if base_built is None else base_built,
+            "hit": hit,
+            "source": source,
+            "gap_mm": _clamp_spacing(gap_mm),
+            "auto_orient": bool(auto_orient),
+            "overhang_deg": _clamp_overhang(overhang_deg),
+            "connections": connections,
+            "markers": markers,
+            "base_connections": connections if base_connections is None else base_connections,
+            "base_markers": markers if base_markers is None else base_markers,
+            "has_stand": bool(has_stand),
+            "build_token": build_token or export_token,
+            "params": params,
+            "written_key": None,
+            "zip_path": None,
+            "guide_path": None,
+        }
+        _SEPARATED_SOURCES.move_to_end(export_token)
+        # Keep only a handful of mesh-holding entries in RAM.
+        meshy = [
+            k for k, e in _SEPARATED_SOURCES.items()
+            if e.get("built") is not None or e.get("base_built") is not None
+        ]
+        for stale in meshy[:max(0, len(meshy) - _SEPARATED_MAX)]:
+            _SEPARATED_SOURCES[stale]["built"] = None
+            _SEPARATED_SOURCES[stale]["base_built"] = None
+        while len(_SEPARATED_SOURCES) > _RECENT_TOKENS:
+            _SEPARATED_SOURCES.popitem(last=False)
 
 
 def _remember_build(token: str, source: str, params: PrintParams, built,
@@ -1069,7 +1159,11 @@ def _cached_result(meta: dict, source: str = "") -> dict:
 
 
 def _run_and_export(source: str, params: PrintParams, progress,
-                    should_cancel=None, on_model=None) -> dict:
+                    should_cancel=None, on_model=None,
+                    separate_parts: bool = False,
+                    part_spacing: float = 10.0,
+                    auto_orient: bool = True,
+                    overhang_deg: float = 45.0) -> dict:
     """Blocking build + export; returns the result JSON dict (never raises).
 
     ``progress(frac, msg)`` is forwarded straight into ``build_all`` and reused
@@ -1082,6 +1176,11 @@ def _run_and_export(source: str, params: PrintParams, progress,
     the downloads are still being written.  Optional because a cache hit never
     reaches it and the CLI has nothing to send it to.
     """
+    from printein import stand as stand_mod
+
+    gap_mm = _clamp_spacing(part_spacing)
+    ovh_deg = _clamp_overhang(overhang_deg)
+
     # Cache first: the overwhelming majority of requests are a handful of famous
     # structures at preset settings, and serving those as static files is the
     # difference between a download and a minute of marching cubes. Checked
@@ -1091,29 +1190,49 @@ def _run_and_export(source: str, params: PrintParams, progress,
         hit = cache.lookup(source, params)
     except Exception:
         hit = None          # a broken cache must never take the app down
-    if hit:
+    if hit and not separate_parts:
         progress(1.0, "Loaded from cache.")
         result = _cached_result(hit, source)
-        # A hit used to return here carrying no token, which quietly cost the
-        # stand everything: with nothing to recall, it re-derived the params
-        # from the live settings form and looked the build up again, and any
-        # drift in that form meant a full rebuild of the model on screen. The
-        # token holds no geometry — just this entry and the params that found
-        # it — so the stand can reopen the STL zip directly.
         token = uuid.uuid4().hex
         _remember_build(token, source, params, None,
                         result.get("plaque_meta"), hit=hit)
+        stem = _download_stem(source, params)
+        _remember_separated_source(
+            token, stem, os.path.join(OUTPUT_ROOT, token),
+            built=None, hit=hit, source=source, gap_mm=gap_mm,
+            auto_orient=auto_orient, overhang_deg=ovh_deg, params=params,
+            has_stand=False, build_token=token,
+        )
         result["build_token"] = token
+        result["export_token"] = token
+        result["has_stand"] = False
+        result["separated_url"] = f"/api/separated/{token}"
+        result["assembly_guide_url"] = (
+            f"/api/assembly_guide/{token}"
+            if len(result.get("chains") or []) >= 2 else None
+        )
         return result
 
-    try:
-        report = build_all(source, params, progress=progress,
-                           should_cancel=should_cancel)
-    except BuildCancelled:
-        # Nobody is listening any more; unwind quietly rather than reporting.
-        return _error_payload("Build cancelled.")
-    except Exception as exc:  # watertight-gate RuntimeError, ValueError, etc.
-        return _error_payload(str(exc))
+    report = None
+    reopened_built = None
+    cached_meta = None
+    if hit and separate_parts:
+        progress(0.25, "Reopening cached model to arrange parts on bed…")
+        reopened_built = _built_from_cache(hit, source, require_watertight=True)
+        if reopened_built is not None:
+            cached_meta = _cached_result(hit, source)
+
+    if reopened_built is None:
+        try:
+            report = build_all(source, params, progress=progress,
+                               should_cancel=should_cancel)
+        except BuildCancelled:
+            # Nobody is listening any more; unwind quietly rather than reporting.
+            return _error_payload("Build cancelled.")
+        except Exception as exc:  # watertight-gate RuntimeError, ValueError, etc.
+            return _error_payload(str(exc))
+
+    assembled_built = reopened_built if reopened_built is not None else report.built
 
     progress(0.96, "Writing export files…")
     _sweep_output_root()
@@ -1121,79 +1240,145 @@ def _run_and_export(source: str, params: PrintParams, progress,
     out_dir = os.path.join(OUTPUT_ROOT, token)
     os.makedirs(out_dir, exist_ok=True)
 
-    # Hold the meshes so "Create display stand" can work from them instead of
-    # meshing the whole structure again. Done before the export rather than
-    # after, so an export that fails on disk space still leaves the build
-    # reachable.
-    plaque_meta = {
-        "pdb_id": _plaque_id(source),
-        "title": report.title,
-        "why": "" if report.title else
-               "this structure's header has no title record",
-    }
-    _remember_build(token, source, params, report.built, plaque_meta)
+    # Hold the assembled meshes so "Create display stand" poses the assembled
+    # complex accurately even when this export laid parts out on the bed.
+    if cached_meta is not None:
+        plaque_meta = cached_meta.get("plaque_meta") or _plaque_meta(source)
+    else:
+        plaque_meta = {
+            "pdb_id": _plaque_id(source),
+            "title": report.title,
+            "why": "" if report.title else
+                   "this structure's header has no title record",
+        }
+    _remember_build(token, source, params, assembled_built, plaque_meta)
 
-    # Files are named after the structure so a download is self-describing; the
-    # uuid directory (not the filename) is what keeps concurrent builds apart.
-    stem = _download_stem(source, params)
+    base_stem = _download_stem(source, params)
+    stem = f"{base_stem}_separated" if separate_parts else base_stem
 
-    chains = [
-        {"id": chain.chain_id, "name": chain.name,
-         "color": _rgb_to_hex(color_for_index(_palette_index(chain, i)))}
-        for i, (chain, _mesh) in enumerate(report.built)
-    ]
+    export_built = (
+        export.arrange_parts_on_bed(assembled_built, gap_mm=gap_mm,
+                                    auto_orient=auto_orient,
+                                    overhang_deg=ovh_deg)
+        if separate_parts else assembled_built
+    )
 
-    # Every chain the structure offered, whether or not it was built. The list
-    # the user picks from has to include the ones they switched off, or there is
-    # no way to switch them back on — and the ones that failed to mesh, because
-    # a chain that is missing from the model for a reason the report explains
-    # should not also be missing from the list that explains it.
-    _made = {id(chain) for chain, _m in report.built}
-    parts = [
-        {"index": int(chain.index if chain.index is not None else i),
-         "id": chain.chain_id,
-         "name": chain.display_name(),
-         "kind": getattr(chain.mtype, "value", str(chain.mtype)),
-         "built": id(chain) in _made,
-         "color": _rgb_to_hex(color_for_index(_palette_index(chain, i)))}
-        for i, chain in enumerate(getattr(report, "candidates", None) or
-                                  [c for c, _m in report.built])
-    ]
+    if cached_meta is not None:
+        chains = list(cached_meta.get("chains") or [])
+        parts = list(cached_meta.get("parts") or [])
+        connections = list(cached_meta.get("connections") or [])
+        report_text = str(cached_meta.get("report") or "")
+        markers = None
+        raw_markers = None
+    else:
+        _mesh_by_chain = {id(ch): m for ch, m in assembled_built}
+        chains = [
+            {"id": chain.chain_id,
+             "name": (chain.display_name()
+                      + (" (CPK)" if isinstance(getattr(_mesh, "metadata", None), dict)
+                         and _mesh.metadata.get("cpk_elements") else "")),
+             "color": _rgb_to_hex(
+                 ligand_legend_color(chain, _mesh, params)
+                 or color_for_index(_palette_index(chain, i))
+             )}
+            for i, (chain, _mesh) in enumerate(assembled_built)
+        ]
+        _made = {id(chain) for chain, _m in assembled_built}
+        parts = [
+            {"index": int(chain.index if chain.index is not None else i),
+             "id": chain.chain_id,
+             "name": chain.display_name(),
+             "kind": getattr(chain.mtype, "value", str(chain.mtype)),
+             "built": id(chain) in _made,
+             "color": _rgb_to_hex(
+                 ligand_legend_color(chain, _mesh_by_chain.get(id(chain)), params)
+                 or color_for_index(_palette_index(chain, i))
+             )}
+            for i, chain in enumerate(getattr(report, "candidates", None) or
+                                      [c for c, _m in assembled_built])
+        ]
+        connections = report.connections
+        report_text = report.summary()
+        raw_markers = report.connection_markers
+        markers = None if separate_parts else raw_markers
 
-    # Overall printed bounding box (mm) across every built chain, plus the scale
-    # that produced it, so the UI can show the size live as the scale changes.
+    _remember_separated_source(token, base_stem, out_dir,
+                               built=assembled_built, source=source,
+                               gap_mm=gap_mm, auto_orient=auto_orient,
+                               overhang_deg=ovh_deg,
+                               connections=connections, markers=raw_markers,
+                               params=params,
+                               base_built=assembled_built,
+                               base_connections=connections,
+                               base_markers=raw_markers,
+                               has_stand=False, build_token=token)
+
+    n_groups = len(export.group_printable_parts(assembled_built))
+    reassembly_info = None
+    if n_groups >= 2:
+        try:
+            from printein import assembly_guide
+            ra = assembly_guide.check_reassemblability(
+                assembled_built, connections=connections, markers=raw_markers
+            )
+            blocked_pairs = [
+                {"a": p["a_name"], "b": p["b_name"], "note": p["note"]}
+                for p in (ra.get("pairs") or [])
+                if not p.get("clear")
+            ]
+            rep_warns = list(getattr(report, "warnings", None) or []) if report is not None else []
+            buried_warns = [
+                w for w in rep_warns
+                if "buried inside" in w.lower() or "deeply undercut" in w.lower()
+            ]
+            all_warns = list(ra.get("warnings") or [])
+            for bw in buried_warns:
+                if bw not in all_warns:
+                    all_warns.append(bw)
+            reassembly_info = {
+                "all_clear": bool(ra.get("all_clear", True)) and not buried_warns,
+                "blocked_pairs": blocked_pairs,
+                "warnings": all_warns,
+                "split_mode": params.split_blocking_mode.value,
+                "summary": ra.get("summary") or "",
+            }
+        except Exception:
+            reassembly_info = None
+
+    if separate_parts:
+        sep_note = (
+            f"Separated layout: {n_groups} part(s) laid flat on z = 0 "
+            f"with {gap_mm:.0f} mm spacing."
+        )
+        if auto_orient:
+            for ch, m in export_built:
+                meta = getattr(m, "metadata", None)
+                st = meta.get("orient_stats") if isinstance(meta, dict) else None
+                if isinstance(st, dict) and st.get("summary"):
+                    sep_note += f"\n  auto-orient {ch.display_name()}: {st['summary']}"
+        if reassembly_info:
+            if reassembly_info.get("summary"):
+                sep_note += "\n" + reassembly_info["summary"]
+            for w in reassembly_info.get("warnings") or []:
+                sep_note += "\n! " + w
+        report_text = f"{report_text}\n\n{sep_note}" if report_text else sep_note
+
     size_mm = None
-    if report.built:
-        mins = [min(m.bounds[0][k] for _, m in report.built) for k in range(3)]
-        maxs = [max(m.bounds[1][k] for _, m in report.built) for k in range(3)]
+    if export_built:
+        mins = [min(m.bounds[0][k] for _, m in export_built) for k in range(3)]
+        maxs = [max(m.bounds[1][k] for _, m in export_built) for k in range(3)]
         size_mm = [float(maxs[k] - mins[k]) for k in range(3)]
 
-    # A full disk surfaces here first, because the exporters write before the
-    # cache does. Caught explicitly so it reports as a server problem the
-    # operator can act on, rather than as an unhandled traceback that reads like
-    # the structure was at fault.
     _DISK_FULL = ("The server ran out of disk space while writing the export "
                   "files. This is not a problem with your structure. ")
     try:
-        export.write_glb(report.built, os.path.join(out_dir, f"{stem}.glb"),
-                         markers=report.connection_markers)
+        glb_built = stand_mod.to_view_frame(export_built) if separate_parts else export_built
+        export.write_glb(glb_built, os.path.join(out_dir, f"{stem}.glb"),
+                         markers=markers)
     except OSError as exc:
         shutil.rmtree(out_dir, ignore_errors=True)
         return _error_payload(_DISK_FULL + f"({exc.strerror or exc})")
 
-    # Show the model now, rather than when the *downloads* are ready.
-    #
-    # The viewer needs the GLB and nothing else, but the result event was held
-    # back until the STL zip and the 3MF were both written -- measured at 3.1s
-    # and 14.1s on a 1.3M-face model, so on a large structure the user sat
-    # watching an already-finished build for another seventeen seconds. The 3MF
-    # is slow for a structural reason (lib3mf builds a Python object per vertex
-    # and per triangle: 9.8s of that 14s), so sending the model early is the fix
-    # available without touching the exporter.
-    #
-    # Deliberately not the whole result. The download links and the stand button
-    # need files that are not on disk yet, and offering them here would be
-    # offering a 404.
     sent_model = False
     if on_model is not None:
         try:
@@ -1206,7 +1391,7 @@ def _run_and_export(source: str, params: PrintParams, progress,
         progress(0.97, "Model ready — writing the download files…")
 
     try:
-        export.write_stl_zip(report.built, os.path.join(out_dir, f"{stem}_stl.zip"))
+        export.write_stl_zip(export_built, os.path.join(out_dir, f"{stem}_stl.zip"))
     except OSError as exc:
         shutil.rmtree(out_dir, ignore_errors=True)
         return _error_payload(_DISK_FULL + f"({exc.strerror or exc})")
@@ -1214,7 +1399,7 @@ def _run_and_export(source: str, params: PrintParams, progress,
     threemf_url = None
     warning = None
     try:
-        export.write_3mf(report.built, os.path.join(out_dir, f"{stem}.3mf"))
+        export.write_3mf(export_built, os.path.join(out_dir, f"{stem}.3mf"))
         threemf_url = f"/files/{token}/{stem}.3mf"
     except RuntimeError as exc:
         # 3MF unavailable / non-manifold — still ship GLB + STL, surface message.
@@ -1226,33 +1411,26 @@ def _run_and_export(source: str, params: PrintParams, progress,
     result = {
         "ok": True,
         "warning": warning,
-        "report": report.summary(),
+        "report": report_text,
         "glb_url": f"/files/{token}/{stem}.glb",
         "threemf_url": threemf_url,
         "stl_url": f"/files/{token}/{stem}_stl.zip",
+        "separated_url": f"/api/separated/{token}",
+        "assembly_guide_url": f"/api/assembly_guide/{token}" if n_groups >= 2 else None,
+        "reassembly": reassembly_info,
         "chains": chains,
         "parts": parts,
-        "connections": report.connections,
+        "connections": connections,
         "size_mm": size_mm,
         "scale_used": params.scale_mm_per_angstrom,
-        # What a plaque would print for this structure. Sent with every build so
-        # the stand sketch can show the real ID and the real title from the
-        # moment it opens, rather than the words "Structure name" standing in
-        # for them until the first solve comes back — a preview whose whole
-        # point is showing what you get should not be showing a placeholder.
         "plaque_meta": plaque_meta,
-        # Names the in-memory meshes for a follow-up stand request. Deliberately
-        # excluded from what gets cached below: a token identifies one process's
-        # memory, and serving a stale one from disk would send the client
-        # chasing a build that no longer exists.
         "build_token": token,
+        "export_token": token,
+        "has_stand": False,
     }
 
-    # Store on miss. Only a build that produced a 3MF is worth keeping — that is
-    # the artefact people come for, and an entry without one would be served in
-    # place of a retry that might succeed. Caching is strictly an optimisation,
-    # so any failure here is swallowed: the user already has their files.
-    if threemf_url:
+    # Store on miss (canonical assembled builds only).
+    if threemf_url and not separate_parts:
         stored = None
         try:
             stored = cache.store(
@@ -1264,15 +1442,10 @@ def _run_and_export(source: str, params: PrintParams, progress,
                 },
                 meta={
                     "stem": stem,
-                    # What each object *was*, so a later display-stand request
-                    # can reopen this entry as geometry instead of re-meshing
-                    # the whole structure. Cheap to write and the only thing
-                    # standing between a cache hit and a second full build.
-                    "objects": cache_mod.describe_objects(report.built),
-                    # The URLs are per-build and meaningless once this temp
-                    # directory is gone; a hit rewrites them from the entry.
+                    "objects": cache_mod.describe_objects(assembled_built),
                     "result": {k: v for k, v in result.items()
                                if k not in ("glb_url", "threemf_url", "stl_url",
+                                            "separated_url", "assembly_guide_url",
                                             "build_token")},
                 },
             )
@@ -1335,6 +1508,7 @@ async def generate(
     probe_radius: float = Form(1.4),
     surface_padding: float = Form(0.0),
     include_ligands: str = Form("false"),
+    selected_ligands: str = Form(""),
     exclude_chains: str = Form(""),
     ligand_style: str = Form("ball_stick"),
     ligand_atom: float = Form(2.2),
@@ -1342,9 +1516,16 @@ async def generate(
     ligand_vdw_scale: float = Form(1.0),
     ligand_probe_radius: float = Form(1.4),
     ligand_surface_padding: float = Form(0.0),
+    ligand_cpk: str = Form("false"),
+    buried_ligand_mode: str = Form("warn"),
+    split_blocking_mode: str = Form("warn"),
     # --- connector / joinery system ---
     connect: str = Form("false"),
     use_magnets: str = Form("false"),
+    use_snap_locks: str = Form("false"),
+    snap_diameter: float = Form(4.5),
+    snap_length: float = Form(4.0),
+    snap_clearance: float = Form(0.2),
     no_magnet_method: str = Form("inflate"),
     connector_diameter: float = Form(4.0),
     magnet_thickness: float = Form(2.0),
@@ -1357,6 +1538,10 @@ async def generate(
     magnet_fit_clearance: float = Form(0.2),
     joint_overrides: str = Form(""),
     basepair_connect: str = Form("false"),
+    separate_parts: str = Form("false"),
+    part_spacing: float = Form(10.0),
+    auto_orient: str = Form("true"),
+    overhang_deg: float = Form(45.0),
     file: UploadFile | None = None,
 ):
     """Build a model and stream progress as Server-Sent Events.
@@ -1379,7 +1564,7 @@ async def generate(
                                f"Accepted: {', '.join(sorted(UPLOAD_EXTS))}."),
                 status_code=400,
             )
-        tmp_upload_dir = tempfile.mkdtemp(prefix="pdb2print_up_")
+        tmp_upload_dir = tempfile.mkdtemp(prefix="printein_up_")
         source = os.path.join(tmp_upload_dir, os.path.basename(file.filename))
         # Bounded copy. There was no size limit anywhere on this path, and this
         # is a public endpoint. A backstop rather than the real fix: Starlette
@@ -1433,13 +1618,21 @@ async def generate(
             "probe_radius": probe_radius,
             "surface_padding": surface_padding,
             "include_ligands": include_ligands,
+            "selected_ligands": selected_ligands,
             "exclude_chains": exclude_chains,
             "ligand_style": ligand_style, "ligand_atom": ligand_atom,
             "ligand_bond": ligand_bond,
             "ligand_vdw_scale": ligand_vdw_scale,
             "ligand_probe_radius": ligand_probe_radius,
             "ligand_surface_padding": ligand_surface_padding,
+            "ligand_cpk": ligand_cpk,
+            "buried_ligand_mode": buried_ligand_mode,
+            "split_blocking_mode": split_blocking_mode,
             "connect": connect, "use_magnets": use_magnets,
+            "use_snap_locks": use_snap_locks,
+            "snap_diameter": snap_diameter,
+            "snap_length": snap_length,
+            "snap_clearance": snap_clearance,
             "no_magnet_method": no_magnet_method,
             "connector_diameter": connector_diameter,
             "magnet_thickness": magnet_thickness, "magnet_shape": magnet_shape,
@@ -1489,9 +1682,15 @@ async def generate(
             # clears.  Whatever happens above, the stream gets its terminator.
             try:
                 try:
-                    result = _run_and_export(source, params, progress,
-                                             should_cancel=cancelled.is_set,
-                                             on_model=model_ready)
+                    result = _run_and_export(
+                        source, params, progress,
+                        should_cancel=cancelled.is_set,
+                        on_model=model_ready,
+                        separate_parts=_bool(separate_parts),
+                        part_spacing=_clamp_spacing(part_spacing),
+                        auto_orient=_bool(auto_orient),
+                        overhang_deg=_clamp_overhang(overhang_deg),
+                    )
                 except Exception as exc:  # _run_and_export shouldn't raise
                     result = _error_payload(str(exc))
                 finally:
@@ -1556,6 +1755,13 @@ def _column_shape(raw) -> ColumnShape:
     return ColumnShape.SQUARE if shape == ColumnShape.TAPER else shape
 
 
+def _plate_shape(raw) -> PlateShape:
+    try:
+        return PlateShape(str(raw or "rectangle").strip().lower())
+    except ValueError:
+        return PlateShape.RECTANGLE
+
+
 def _map_stand(fields: dict) -> StandParams:
     """Build a :class:`StandParams` from the stand form fields."""
     return StandParams(
@@ -1567,6 +1773,7 @@ def _map_stand(fields: dict) -> StandParams:
         plate_margin_mm=float(fields.get("plate_margin", 5.0) or 5.0),
         plate_thickness_mm=float(fields.get("plate_thickness", 4.0) or 4.0),
         plate_corner_mm=float(fields.get("plate_corner", 4.0) or 4.0),
+        plate_shape=_plate_shape(fields.get("plate_shape", "rectangle")),
         column_diameter_mm=float(fields.get("column_diameter", 7.0) or 7.0),
         column_flared=_bool(fields.get("column_flared", False)),
         column_edge_frac=float(fields.get("column_edge_frac", 0.45) or 0.45),
@@ -1578,7 +1785,10 @@ def _map_stand(fields: dict) -> StandParams:
         plaque_title_text=str(fields.get("plaque_title_text", "") or "")[:120],
         plaque_note=str(fields.get("plaque_note", "") or "")[:80],
         plaque_scalebar=_bool(fields.get("plaque_scalebar", True)),
+        plaque_scale_ratio=_bool(fields.get("plaque_scale_ratio", True)),
         plaque_legend=_bool(fields.get("plaque_legend", False)),
+        plaque_legend_pos=str(fields.get("plaque_legend_pos", "right") or "right").strip().lower(),
+        plaque_legend_color_text=_bool(fields.get("plaque_legend_color_text", True)),
         plaque_legend_labels=str(fields.get("plaque_legend_labels", "") or "")[:2000],
         plaque_tile=_bool(fields.get("plaque_tile", True)),
         plaque_relief=PlaqueRelief(fields.get("plaque_relief", "raised")),
@@ -1595,6 +1805,8 @@ def _map_stand(fields: dict) -> StandParams:
         column_pins=_bool(fields.get("column_pins", False)),
         pin_diameter_mm=float(fields.get("pin_diameter", 4.0) or 4.0),
         pin_depth_mm=float(fields.get("pin_depth", 3.0) or 3.0),
+        column_anchors=str(fields.get("column_anchors", "") or "")[:400],
+        column_support_floating=_bool(fields.get("column_support_floating", True)),
     )
 
 
@@ -1625,8 +1837,8 @@ def _plaque_meta(source: str) -> dict:
     file could not be opened look identical on a plaque, and only one of them is
     the user's problem.
     """
-    from pdb2print import io as p2p_io
-    from pdb2print.names import structure_title
+    from printein import io as p2p_io
+    from printein.names import structure_title
 
     meta = {"pdb_id": _plaque_id(source), "title": None, "why": ""}
     try:
@@ -1661,9 +1873,9 @@ def _backfill_names(objects, source: str) -> None:
         return                                  # an upload, not a PDB id
     tmp = None
     try:
-        from pdb2print.io import fetch_pdb_id
-        from pdb2print.names import chain_names
-        tmp = tempfile.mkdtemp(prefix="pdb2print_names_")
+        from printein.io import fetch_pdb_id
+        from printein.names import chain_names
+        tmp = tempfile.mkdtemp(prefix="printein_names_")
         names = chain_names(fetch_pdb_id(source, tmp))
         for obj in objects:
             if getattr(obj, "name", None):
@@ -1771,7 +1983,7 @@ def _built_from_cache(hit: dict, source: str = "", require_watertight: bool = Tr
 
     import trimesh
 
-    from pdb2print import meshops
+    from printein import meshops
 
     # The 3MF first, because it keeps its indices — see _meshes_from_3mf. Needs
     # the object list up front, which only the stored metadata can give; entries
@@ -1965,8 +2177,52 @@ def _stand_meshes(source: str, params: PrintParams, token: str, progress=None,
     return None, params, None
 
 
+def _attach_atoms_if_needed(built, source: str, params: PrintParams) -> None:
+    """Backfill ``chain.atoms`` on cache-reopened proxy chains so residue anchors work."""
+    if not built or not source:
+        return
+    needs = any(
+        getattr(c, "mtype", None) != MoleculeType.STAND
+        and getattr(c, "atoms", None) is None
+        for c, _m in built
+    )
+    if not needs:
+        return
+    try:
+        from printein import io as io_mod, chains as chains_mod
+        path = io_mod.resolve_source(source)
+        atoms, _names = io_mod.load_with_names(path)
+        sel_ligs = chains_mod.parse_selected_ligands(getattr(params, "selected_ligands", ""))
+        src_chains = chains_mod.split_chains(
+            atoms,
+            include_ligands=bool(getattr(params, "include_ligands", False) or sel_ligs is not None),
+            selected_ligands=sel_ligs,
+        )
+        by_index = {c.index: c.atoms for c in src_chains if c.index is not None}
+        by_cid = {}
+        for c in src_chains:
+            if c.mtype != MoleculeType.LIGAND and c.chain_id not in by_cid:
+                by_cid[c.chain_id] = c.atoms
+        for chain, _m in built:
+            if getattr(chain, "mtype", None) == MoleculeType.STAND:
+                continue
+            if getattr(chain, "atoms", None) is not None:
+                continue
+            idx = getattr(chain, "index", None)
+            if idx in by_index:
+                chain.atoms = by_index[idx]
+            elif getattr(chain, "chain_id", None) in by_cid:
+                chain.atoms = by_cid[chain.chain_id]
+    except Exception:
+        pass
+
+
 def _run_stand(source: str, params: PrintParams, token: str, progress,
-               should_cancel=None, on_model=None) -> dict:
+               should_cancel=None, on_model=None,
+               separate_parts: bool = False,
+               part_spacing: float = 10.0,
+               auto_orient: bool = True,
+               overhang_deg: float = 45.0) -> dict:
     """Generate a display stand and export the model standing on it.
 
     Uses the in-memory meshes for ``token`` when they are still there, and falls
@@ -1984,7 +2240,7 @@ def _run_stand(source: str, params: PrintParams, token: str, progress,
     rather than ``_run_and_export`` for the same reason: it must not store
     either.)
     """
-    from pdb2print import stand as stand_mod
+    from printein import stand as stand_mod
 
     built, base_params, where = _stand_meshes(source, params, token, progress)
 
@@ -2006,6 +2262,8 @@ def _run_stand(source: str, params: PrintParams, token: str, progress,
     # sized for geometry that is not there.
     import dataclasses
     effective = dataclasses.replace(base_params, stand=params.stand)
+    if str(getattr(effective.stand, "column_anchors", "") or "").strip():
+        _attach_atoms_if_needed(built, source, effective)
 
     progress(0.62, "Placing the stand…")
     try:
@@ -2015,39 +2273,80 @@ def _run_stand(source: str, params: PrintParams, token: str, progress,
         return _error_payload(f"Could not build the display stand: {exc}")
 
     combined = list(oriented) + list(stand_parts)
+    gap_mm = _clamp_spacing(part_spacing)
+    with _RECENT_LOCK:
+        prev_sep = dict(_SEPARATED_SOURCES.get(token) or {})
+    base_connections = prev_sep.get("base_connections") or prev_sep.get("connections") or []
+    base_markers = prev_sep.get("base_markers") or prev_sep.get("markers") or []
+
+    reassembly_info = None
+    if len(export.group_printable_parts(combined)) >= 2:
+        try:
+            from printein import assembly_guide
+            ra = assembly_guide.check_reassemblability(
+                combined, connections=base_connections, markers=base_markers
+            )
+            blocked_pairs = [
+                {"a": p["a_name"], "b": p["b_name"], "note": p["note"]}
+                for p in (ra.get("pairs") or [])
+                if not p.get("clear")
+            ]
+            reassembly_info = {
+                "all_clear": bool(ra.get("all_clear", True)),
+                "blocked_pairs": blocked_pairs,
+                "warnings": list(ra.get("warnings") or []),
+                "split_mode": effective.split_blocking_mode.value,
+                "summary": ra.get("summary") or "",
+            }
+        except Exception:
+            reassembly_info = None
 
     progress(0.86, "Writing export files…")
     _sweep_output_root()
     out_token = uuid.uuid4().hex
     out_dir = os.path.join(OUTPUT_ROOT, out_token)
     os.makedirs(out_dir, exist_ok=True)
-    stem = _download_stem(source, effective) + "_stand"
+    base_stem = _download_stem(source, effective) + "_stand"
+    stem = f"{base_stem}_separated" if separate_parts else base_stem
 
-    # The viewer legend names the *molecule*. A base plate and a lettering tile
-    # are not chains and listing them there turns a legend into an inventory —
-    # the point of the pills is to say which colour is which subunit, and a
-    # "stand_plaque_tile" pill answers a question nobody asked.
-    #
-    # Worked out before the exports rather than after, because the early preview
-    # below needs it: the viewer wants the GLB and the pills beside it, and
-    # neither has anything to do with a zip.
+    gap_mm = _clamp_spacing(part_spacing)
+    ovh_deg = _clamp_overhang(overhang_deg)
+    _remember_separated_source(out_token, base_stem, out_dir,
+                               built=combined, source=source,
+                               gap_mm=gap_mm, auto_orient=auto_orient,
+                               overhang_deg=ovh_deg,
+                               connections=base_connections,
+                               markers=base_markers,
+                               params=effective,
+                               base_built=combined,
+                               base_connections=base_connections,
+                               base_markers=base_markers,
+                               has_stand=True,
+                               build_token=token)
+    export_combined = (
+        export.arrange_parts_on_bed(combined, gap_mm=gap_mm,
+                                    auto_orient=auto_orient,
+                                    overhang_deg=ovh_deg)
+        if separate_parts else combined
+    )
+
     chains = [
         {"id": getattr(chain, "chain_id", "-"),
          "name": chain.display_name(),
          "color": _rgb_to_hex(color)}
-        for (chain, _mesh), color in zip(combined, export.object_colors(combined))
+        for (chain, _mesh), color in zip(export_combined, export.object_colors(export_combined, params=effective))
         if getattr(chain, "mtype", None) != MoleculeType.STAND
     ]
 
-    mins = [min(m.bounds[0][k] for _, m in combined) for k in range(3)]
-    maxs = [max(m.bounds[1][k] for _, m in combined) for k in range(3)]
+    mins = [min(m.bounds[0][k] for _, m in export_combined) for k in range(3)]
+    maxs = [max(m.bounds[1][k] for _, m in export_combined) for k in range(3)]
     size_mm = [float(maxs[k] - mins[k]) for k in range(3)]
 
     try:
         # The preview is written Y-up so it stands the right way in the viewer
         # and the orbit's poles agree with the model's own up; the print files
         # stay Z-up, which is what a slicer means by up.
-        export.write_glb(stand_mod.to_view_frame(combined),
+        export.write_glb(stand_mod.to_view_frame(export_combined),
                          os.path.join(out_dir, f"{stem}.glb"))
     except OSError as exc:
         shutil.rmtree(out_dir, ignore_errors=True)
@@ -2055,15 +2354,6 @@ def _run_stand(source: str, params: PrintParams, token: str, progress,
             "The server ran out of disk space while writing the export files. "
             f"({exc.strerror or exc})")
 
-    # Show the stand now, the same way the model itself is shown now: the viewer
-    # needs the GLB and nothing else, and the stand's zip and 3MF are written
-    # from the model *plus* a plate, columns and a few hundred letter solids, so
-    # they are slower here than they are for the model alone. Holding the
-    # finished stand off screen until a 3MF exists is the same wait that was
-    # taken off /api/generate, for the same reason.
-    #
-    # Not the whole result: the download links point at files that are still
-    # being written, and offering them here would be offering a 404.
     if on_model is not None:
         try:
             on_model({"glb_url": f"/files/{out_token}/{stem}.glb",
@@ -2074,7 +2364,7 @@ def _run_stand(source: str, params: PrintParams, token: str, progress,
         progress(0.94, "Stand ready — writing the download files…")
 
     try:
-        export.write_stl_zip(combined, os.path.join(out_dir, f"{stem}_stl.zip"))
+        export.write_stl_zip(export_combined, os.path.join(out_dir, f"{stem}_stl.zip"))
     except OSError as exc:
         shutil.rmtree(out_dir, ignore_errors=True)
         return _error_payload(
@@ -2084,16 +2374,12 @@ def _run_stand(source: str, params: PrintParams, token: str, progress,
     threemf_url = None
     warning = None
     try:
-        export.write_3mf(combined, os.path.join(out_dir, f"{stem}.3mf"))
+        export.write_3mf(export_combined, os.path.join(out_dir, f"{stem}.3mf"))
         threemf_url = f"/files/{out_token}/{stem}.3mf"
     except (RuntimeError, OSError) as exc:
         warning = str(exc)
 
     progress(1.0, "Done.")
-    # Say what was actually produced, and from which switches. A plaque element
-    # that should not be there is otherwise only visible as a shape in a
-    # preview, which makes "it is still doing X" impossible to check against
-    # what the server believes it did.
     sp = effective.stand
     lines = [
         f"Display stand: {len(stand_parts)} object(s) — "
@@ -2102,7 +2388,8 @@ def _run_stand(source: str, params: PrintParams, token: str, progress,
         f" · columns {sp.columns or 'auto'} {sp.column_shape.value}"
         f"{' flared' if sp.column_flared else ' straight'}"
         f" · orbit {sp.orbit_theta_deg:.0f}/{sp.orbit_phi_deg:.0f}"
-        f" roll {sp.roll_deg:.0f}",
+        f" roll {sp.roll_deg:.0f}"
+        + (f" · separated on bed ({gap_mm:.0f} mm gap)" if separate_parts else ""),
         f"  plaque={sp.plaque} id={sp.plaque_pdb_id} "
         f"name={sp.plaque_title_text!r} "
         f"scale={sp.plaque_scalebar} legend={sp.plaque_legend} "
@@ -2113,6 +2400,12 @@ def _run_stand(source: str, params: PrintParams, token: str, progress,
         + (f" note={sp.plaque_note!r}" if sp.plaque_note else ""),
     ]
     lines.extend(f"  ! {n}" for n in notes)
+    if separate_parts and auto_orient:
+        for part, mesh in export_combined:
+            meta = getattr(mesh, "metadata", None)
+            st = meta.get("orient_stats") if isinstance(meta, dict) else None
+            if isinstance(st, dict) and st.get("summary"):
+                lines.append(f"  auto-orient {part.display_name()}: {st['summary']}")
     return {
         "ok": True,
         "warning": warning,
@@ -2120,14 +2413,17 @@ def _run_stand(source: str, params: PrintParams, token: str, progress,
         "glb_url": f"/files/{out_token}/{stem}.glb",
         "threemf_url": threemf_url,
         "stl_url": f"/files/{out_token}/{stem}_stl.zip",
+        "separated_url": f"/api/separated/{out_token}",
+        "assembly_guide_url": f"/api/assembly_guide/{out_token}",
+        "reassembly": reassembly_info,
         "chains": chains,
         "connections": [],
         "size_mm": size_mm,
         "scale_used": effective.scale_mm_per_angstrom,
         "stand_notes": notes,
-        # The stand build is not remembered: standing it again would start from
-        # the already-rotated meshes and tilt it twice.
         "build_token": token,
+        "export_token": out_token,
+        "has_stand": True,
     }
 
 
@@ -2190,7 +2486,7 @@ async def stand_preview(request: Request):
             _error_payload(f"Invalid parameter: {exc}"), status_code=400)
 
     def work():
-        from pdb2print import stand as stand_mod
+        from printein import stand as stand_mod
         import dataclasses
 
         built, base_params, _where = _stand_meshes(source, params, token,
@@ -2199,6 +2495,8 @@ async def stand_preview(request: Request):
             return {"ok": True, "ready": False, "reason": "not-in-memory",
                 "stamp": CODE_STAMP}
         effective = dataclasses.replace(base_params, stand=params.stand)
+        if str(getattr(effective.stand, "column_anchors", "") or "").strip():
+            _attach_atoms_if_needed(built, source, effective)
         layout = stand_mod.solve_layout(built, effective,
                                         meta=_stand_meta(source, token))
         if layout is None:
@@ -2251,6 +2549,11 @@ async def stand(request: Request):
         return JSONResponse(
             _error_payload(f"Invalid parameter: {exc}"), status_code=400)
 
+    sep_parts = _bool(form.get("separate_parts", False))
+    sep_gap = _clamp_spacing(form.get("part_spacing", 10.0))
+    sep_orient = _bool(form.get("auto_orient", True))
+    sep_ovh = _clamp_overhang(form.get("overhang_deg", 45.0))
+
     async def event_stream():
         queue: asyncio.Queue = asyncio.Queue()
         loop = asyncio.get_running_loop()
@@ -2274,7 +2577,11 @@ async def stand(request: Request):
                 try:
                     result = _run_stand(source, params, token, progress,
                                         should_cancel=cancelled.is_set,
-                                        on_model=model_ready)
+                                        on_model=model_ready,
+                                        separate_parts=sep_parts,
+                                        part_spacing=sep_gap,
+                                        auto_orient=sep_orient,
+                                        overhang_deg=sep_ovh)
                 except Exception as exc:
                     result = _error_payload(str(exc))
                 loop.call_soon_threadsafe(queue.put_nowait, ("result", result))
@@ -2313,6 +2620,530 @@ async def stand(request: Request):
         media_type="text/event-stream",
         headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
     )
+
+
+def _run_print_prep(export_token: str,
+                    separate_parts: bool,
+                    part_spacing: float,
+                    auto_orient: bool,
+                    overhang_deg: float,
+                    split_blocking_mode: str,
+                    split_all_chains: bool,
+                    progress,
+                    on_model=None) -> dict:
+    """Apply Step 3 printing layout & optional half-splitting after Step 1/2."""
+    import dataclasses
+    from printein import assembly_guide, interference, stand as stand_mod
+
+    with _RECENT_LOCK:
+        entry = _SEPARATED_SOURCES.get(export_token)
+        if entry is not None:
+            _SEPARATED_SOURCES.move_to_end(export_token)
+            entry_snap = dict(entry)
+        else:
+            entry_snap = None
+
+    if entry_snap is None:
+        return _error_payload("Build expired from memory — please regenerate Step 1 first.")
+
+    source = entry_snap.get("source", "")
+    base_built = entry_snap.get("base_built")
+    if base_built is None:
+        base_built = entry_snap.get("built")
+    if base_built is None and entry_snap.get("hit"):
+        progress(0.15, "Reopening cached model…")
+        base_built = _built_from_cache(entry_snap["hit"], source, require_watertight=True)
+    if not base_built:
+        return _error_payload("Build meshes are no longer in memory — please regenerate Step 1 first.")
+
+    base_params = entry_snap.get("params") or PrintParams()
+    try:
+        sbm = SplitBlockingMode(str(split_blocking_mode or "warn"))
+    except ValueError:
+        sbm = SplitBlockingMode.WARN
+    effective = dataclasses.replace(base_params, split_blocking_mode=sbm)
+
+    base_connections = list(entry_snap.get("base_connections") or entry_snap.get("connections") or [])
+    base_markers = list(entry_snap.get("base_markers") or entry_snap.get("markers") or [])
+    has_stand = bool(entry_snap.get("has_stand", False)) or any(
+        getattr(ch, "mtype", None) == MoleculeType.STAND for ch, _m in base_built
+    )
+    working = list(base_built)
+    all_markers = list(base_markers)
+    split_notes = []
+
+    if sbm != SplitBlockingMode.WARN:
+        progress(0.32, "Dividing chains into detachable flat-cut halves…")
+        working, new_markers, split_notes = interference.split_interlocking_chains(
+            working,
+            effective,
+            connections=base_connections,
+            markers=all_markers,
+            force_split_all=bool(split_all_chains),
+        )
+        all_markers.extend(new_markers)
+
+    n_groups = len(export.group_printable_parts(working))
+    reassembly_info = None
+    if n_groups >= 2:
+        try:
+            ra = assembly_guide.check_reassemblability(
+                working, connections=base_connections, markers=all_markers
+            )
+            blocked_pairs = [
+                {"a": p["a_name"], "b": p["b_name"], "note": p["note"]}
+                for p in (ra.get("pairs") or [])
+                if not p.get("clear")
+            ]
+            reassembly_info = {
+                "all_clear": bool(ra.get("all_clear", True)),
+                "blocked_pairs": blocked_pairs,
+                "warnings": list(ra.get("warnings") or []),
+                "split_mode": sbm.value,
+                "summary": ra.get("summary") or "",
+            }
+        except Exception:
+            reassembly_info = None
+
+    gap_mm = _clamp_spacing(part_spacing)
+    ovh_deg = _clamp_overhang(overhang_deg)
+
+    progress(0.60, "Arranging parts for printing…" if separate_parts else "Preparing assembled model…")
+    export_built = (
+        export.arrange_parts_on_bed(
+            working, gap_mm=gap_mm, auto_orient=auto_orient, overhang_deg=ovh_deg
+        )
+        if separate_parts else working
+    )
+
+    progress(0.84, "Writing print files…")
+    _sweep_output_root()
+    out_token = uuid.uuid4().hex
+    out_dir = os.path.join(OUTPUT_ROOT, out_token)
+    os.makedirs(out_dir, exist_ok=True)
+    base_stem = entry_snap["stem"]
+    suffix = ""
+    if sbm != SplitBlockingMode.WARN and split_notes:
+        suffix += "_split"
+    if separate_parts:
+        suffix += "_separated"
+    stem = f"{base_stem}{suffix}"
+
+    _remember_separated_source(
+        out_token, base_stem, out_dir,
+        built=working, base_built=base_built,
+        hit=entry_snap.get("hit"), source=source,
+        gap_mm=gap_mm, auto_orient=auto_orient, overhang_deg=ovh_deg,
+        connections=base_connections, markers=all_markers,
+        base_connections=base_connections, base_markers=base_markers,
+        params=effective, has_stand=has_stand,
+        build_token=entry_snap.get("build_token") or export_token,
+    )
+
+    chains = [
+        {"id": getattr(chain, "chain_id", "-"),
+         "name": (chain.display_name()
+                  + (" (CPK)" if isinstance(getattr(_mesh, "metadata", None), dict)
+                     and _mesh.metadata.get("cpk_elements") else "")),
+         "color": _rgb_to_hex(
+             ligand_legend_color(chain, _mesh, effective)
+             or color_for_index(_palette_index(chain, i))
+         )}
+        for i, (chain, _mesh) in enumerate(export_built)
+        if getattr(chain, "mtype", None) != MoleculeType.STAND
+    ]
+
+    mins = [min(m.bounds[0][k] for _, m in export_built) for k in range(3)]
+    maxs = [max(m.bounds[1][k] for _, m in export_built) for k in range(3)]
+    size_mm = [float(maxs[k] - mins[k]) for k in range(3)]
+
+    try:
+        glb_built = stand_mod.to_view_frame(export_built) if (has_stand or separate_parts) else export_built
+        glb_markers = None if separate_parts else all_markers
+        export.write_glb(glb_built, os.path.join(out_dir, f"{stem}.glb"), markers=glb_markers)
+    except OSError as exc:
+        shutil.rmtree(out_dir, ignore_errors=True)
+        return _error_payload(f"Disk error while writing GLB preview: {exc.strerror or exc}")
+
+    if on_model is not None:
+        try:
+            on_model({
+                "glb_url": f"/files/{out_token}/{stem}.glb",
+                "chains": chains, "size_mm": size_mm,
+                "scale_used": effective.scale_mm_per_angstrom,
+            })
+        except Exception:
+            pass
+        progress(0.94, "Preview ready — writing 3MF and STL downloads…")
+
+    try:
+        export.write_stl_zip(export_built, os.path.join(out_dir, f"{stem}_stl.zip"))
+    except OSError as exc:
+        shutil.rmtree(out_dir, ignore_errors=True)
+        return _error_payload(f"Disk error while writing STL ZIP: {exc.strerror or exc}")
+
+    threemf_url = None
+    warning = None
+    try:
+        export.write_3mf(export_built, os.path.join(out_dir, f"{stem}.3mf"))
+        threemf_url = f"/files/{out_token}/{stem}.3mf"
+    except (RuntimeError, OSError) as exc:
+        warning = str(exc)
+
+    lines = [
+        f"Printing settings applied ({n_groups} printable part(s))"
+        + (" · display stand preserved" if has_stand else "")
+        + (f" · separated on bed ({gap_mm:.0f} mm gap)" if separate_parts else " · assembled pose")
+    ]
+    lines.extend(f"  + {n}" for n in split_notes)
+    if sbm != SplitBlockingMode.WARN and not split_notes:
+        lines.append("  No interlocking pairs needed splitting (enable 'Split every protein chain' to halve all chains).")
+    if separate_parts and auto_orient:
+        for ch, m in export_built:
+            meta = getattr(m, "metadata", None)
+            st = meta.get("orient_stats") if isinstance(meta, dict) else None
+            if isinstance(st, dict) and st.get("summary"):
+                lines.append(f"  auto-orient {ch.display_name()}: {st['summary']}")
+    if reassembly_info and reassembly_info.get("summary"):
+        lines.append("  " + reassembly_info["summary"])
+
+    progress(1.0, "Done.")
+    return {
+        "ok": True,
+        "warning": warning,
+        "report": "\n".join(lines),
+        "glb_url": f"/files/{out_token}/{stem}.glb",
+        "threemf_url": threemf_url,
+        "stl_url": f"/files/{out_token}/{stem}_stl.zip",
+        "separated_url": f"/api/separated/{out_token}",
+        "assembly_guide_url": f"/api/assembly_guide/{out_token}" if n_groups >= 2 else None,
+        "reassembly": reassembly_info,
+        "chains": chains,
+        "connections": base_connections,
+        "size_mm": size_mm,
+        "scale_used": effective.scale_mm_per_angstrom,
+        "build_token": entry_snap.get("build_token") or export_token,
+        "export_token": out_token,
+        "has_stand": has_stand,
+    }
+
+
+@app.post("/api/print_prep")
+async def print_prep(request: Request):
+    """Apply Step 3 printing layout / chain splitting on top of Step 1 or Step 2."""
+    form = dict(await request.form())
+    export_token = str(form.get("export_token") or form.get("build_token") or "").strip()
+    if not export_token:
+        return JSONResponse(
+            _error_payload("Build the protein in Step 1 first before applying printing settings."),
+            status_code=400,
+        )
+
+    sep_parts = _bool(form.get("separate_parts", False))
+    sep_gap = _clamp_spacing(form.get("part_spacing", 10.0))
+    sep_orient = _bool(form.get("auto_orient", True))
+    sep_ovh = _clamp_overhang(form.get("overhang_deg", 45.0))
+    sbm_raw = str(form.get("split_blocking_mode", "warn") or "warn")
+    split_all = _bool(form.get("split_all_chains", False))
+
+    async def event_stream():
+        queue: asyncio.Queue = asyncio.Queue()
+        loop = asyncio.get_running_loop()
+        cancelled = threading.Event()
+        started = threading.Event()
+
+        def progress(frac, msg):
+            _live_say(ticket, frac, msg)
+            loop.call_soon_threadsafe(
+                queue.put_nowait, ("progress", {"frac": frac, "msg": msg}))
+
+        def model_ready(payload):
+            loop.call_soon_threadsafe(queue.put_nowait, ("model", payload))
+
+        def work():
+            started.set()
+            try:
+                try:
+                    result = _run_print_prep(
+                        export_token=export_token,
+                        separate_parts=sep_parts,
+                        part_spacing=sep_gap,
+                        auto_orient=sep_orient,
+                        overhang_deg=sep_ovh,
+                        split_blocking_mode=sbm_raw,
+                        split_all_chains=split_all,
+                        progress=progress,
+                        on_model=model_ready,
+                    )
+                except Exception as exc:
+                    result = _error_payload(str(exc))
+                loop.call_soon_threadsafe(queue.put_nowait, ("result", result))
+            finally:
+                loop.call_soon_threadsafe(queue.put_nowait, ("__done__", None))
+
+        gate = _gate()
+        ticket = gate.take_ticket()
+        waiter = asyncio.ensure_future(gate.acquire(ticket))
+        acquired = False
+        worker = None
+        watchdog = None
+        try:
+            async for frame in _wait_for_slot(gate, ticket, waiter):
+                yield frame
+            acquired = True
+            _live_start(ticket, "print_prep", export_token[:8])
+            worker = loop.run_in_executor(_build_pool(), work)
+            watchdog = asyncio.ensure_future(_watch_start(queue, started))
+            async for frame in _stream_events(queue):
+                yield frame
+        finally:
+            _live_end(ticket)
+            cancelled.set()
+            if watchdog is not None:
+                watchdog.cancel()
+            _hand_back_slot(gate, ticket, waiter, acquired, worker)
+
+    return StreamingResponse(
+        event_stream(),
+        media_type="text/event-stream",
+        headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
+    )
+
+
+@app.get("/api/residues/{build_token}")
+def get_build_residues(build_token: str):
+    """Return per-chain residue & atom names for the interactive pillar anchor picker."""
+    from printein import stand as stand_mod
+
+    entry = _recall_build(build_token)
+    if entry is None:
+        return JSONResponse({"ok": False, "chains": []})
+
+    cached_res = entry.get("residues")
+    if cached_res is not None:
+        return JSONResponse({"ok": True, "chains": cached_res})
+
+    built = entry.get("built")
+    params = entry.get("params") or PrintParams()
+    source = entry.get("source") or ""
+    if built is None and entry.get("hit"):
+        built = _built_from_cache(entry["hit"], source, require_watertight=False)
+    if built is not None:
+        _attach_atoms_if_needed(built, source, params)
+        chains_res = stand_mod.list_chain_residues(built)
+    else:
+        chains_res = []
+        if source:
+            try:
+                from printein import io as io_mod, chains as chains_mod
+                path = io_mod.resolve_source(source)
+                atoms, _names = io_mod.load_with_names(path)
+                sel_ligs = chains_mod.parse_selected_ligands(getattr(params, "selected_ligands", ""))
+                cl = chains_mod.split_chains(
+                    atoms,
+                    include_ligands=bool(getattr(params, "include_ligands", False) or sel_ligs is not None),
+                    selected_ligands=sel_ligs,
+                )
+                chains_res = stand_mod.list_chain_residues([(c, None) for c in cl])
+            except Exception:
+                chains_res = []
+
+    with _RECENT_LOCK:
+        live = _RECENT_BUILDS.get(build_token)
+        if live is not None:
+            live["residues"] = chains_res
+    return JSONResponse({"ok": True, "chains": chains_res})
+
+
+@app.get("/api/separated/{export_token}")
+def download_separated(export_token: str, gap: Optional[float] = None,
+                       auto_orient: Optional[str] = None,
+                       overhang_deg: Optional[float] = None):
+    """Build (on first click) and download a print-efficient separated parts ZIP."""
+    with _RECENT_LOCK:
+        entry = _SEPARATED_SOURCES.get(export_token)
+        if entry is not None:
+            _SEPARATED_SOURCES.move_to_end(export_token)
+            entry_snap = dict(entry)
+        else:
+            entry_snap = None
+
+    if entry_snap is None:
+        return JSONResponse(
+            {"ok": False, "error": "That build is no longer in memory — generate it again to download split parts."},
+            status_code=404,
+        )
+
+    gap_val = _clamp_spacing(gap if gap is not None else entry_snap["gap_mm"])
+    orient_val = _bool(auto_orient) if auto_orient is not None else bool(entry_snap.get("auto_orient", True))
+    ovh_val = _clamp_overhang(overhang_deg if overhang_deg is not None else entry_snap.get("overhang_deg", 45.0))
+    stem = entry_snap["stem"]
+    out_dir = entry_snap["out_dir"]
+    zip_path = os.path.join(out_dir, f"{stem}_parts.zip")
+    written_key = (gap_val, orient_val, ovh_val)
+
+    if (entry_snap.get("zip_path") == zip_path
+            and entry_snap.get("written_key") == written_key
+            and os.path.isfile(zip_path)):
+        return FileResponse(zip_path, media_type="application/zip",
+                            filename=f"{stem}_parts.zip")
+
+    built = entry_snap.get("built")
+    if built is None and entry_snap.get("hit"):
+        built = _built_from_cache(entry_snap["hit"], entry_snap.get("source", ""),
+                                  require_watertight=True)
+    if not built:
+        return JSONResponse(
+            {"ok": False, "error": "Could not recover meshes for this build — generate it again to download split parts."},
+            status_code=404,
+        )
+
+    os.makedirs(out_dir, exist_ok=True)
+    try:
+        export.write_separated_zip(
+            built, zip_path, stem=stem,
+            gap_mm=gap_val, auto_orient=orient_val,
+            overhang_deg=ovh_val,
+            connections=entry_snap.get("connections"),
+            markers=entry_snap.get("markers"),
+            params=entry_snap.get("params"),
+        )
+    except Exception as exc:
+        return JSONResponse({"ok": False, "error": f"Split export failed: {exc}"}, status_code=500)
+
+    with _RECENT_LOCK:
+        live = _SEPARATED_SOURCES.get(export_token)
+        if live is not None:
+            live["zip_path"] = zip_path
+            live["written_key"] = written_key
+
+    return FileResponse(zip_path, media_type="application/zip",
+                        filename=f"{stem}_parts.zip")
+
+
+@app.post("/api/inspect_ligands")
+async def inspect_ligands(pdb_id: str = Form(""), file: UploadFile | None = None):
+    """Quickly inspect HETATMs (bound ligands, ions, additives) before building."""
+    source = None
+    tmp_upload_dir = None
+    label = pdb_id.strip()
+    if file is not None and file.filename:
+        ext = os.path.splitext(file.filename)[1].lower()
+        if ext not in UPLOAD_EXTS:
+            return JSONResponse(
+                {"ok": False, "error": f"Unsupported file type '{ext}'."},
+                status_code=400,
+            )
+        tmp_upload_dir = tempfile.mkdtemp(prefix="printein_lig_")
+        source = os.path.join(tmp_upload_dir, os.path.basename(file.filename))
+        label = os.path.basename(file.filename)
+        written = 0
+        oversize = False
+        with open(source, "wb") as fh:
+            while True:
+                chunk = file.file.read(1024 * 1024)
+                if not chunk:
+                    break
+                written += len(chunk)
+                if written > _MAX_UPLOAD_BYTES:
+                    oversize = True
+                    break
+                fh.write(chunk)
+        if oversize:
+            shutil.rmtree(tmp_upload_dir, ignore_errors=True)
+            return JSONResponse({"ok": False, "error": "Uploaded file exceeds limit."}, status_code=413)
+    elif pdb_id.strip():
+        source = pdb_id.strip()
+
+    if not source:
+        return JSONResponse({"ok": False, "error": "Provide a PDB ID or file."}, status_code=400)
+
+    def work():
+        from printein import io as io_mod, chains as chains_mod
+        path = io_mod.resolve_source(source)
+        atoms, _names = io_mod.load_with_names(path)
+        items = chains_mod.inspect_hetatms(atoms)
+        rec_count = sum(1 for item in items if item.get("recommended"))
+        return {
+            "ok": True,
+            "source": canonical_pdb_id(label) or label,
+            "hetatms": items,
+            "recommended_count": rec_count,
+            "total_count": len(items),
+        }
+
+    loop = asyncio.get_running_loop()
+    try:
+        payload = await loop.run_in_executor(_preview_pool(), work)
+        return JSONResponse(payload)
+    except Exception as exc:
+        return JSONResponse({"ok": False, "error": str(exc), "hetatms": []}, status_code=400)
+    finally:
+        if tmp_upload_dir:
+            shutil.rmtree(tmp_upload_dir, ignore_errors=True)
+
+
+@app.get("/api/assembly_guide/{export_token}")
+def get_assembly_guide(export_token: str, gap: Optional[float] = None,
+                       auto_orient: Optional[str] = None,
+                       overhang_deg: Optional[float] = None):
+    """Render and serve ``ASSEMBLY_GUIDE.png`` for a built model."""
+    from printein import assembly_guide
+
+    with _RECENT_LOCK:
+        entry = _SEPARATED_SOURCES.get(export_token)
+        if entry is not None:
+            _SEPARATED_SOURCES.move_to_end(export_token)
+            entry_snap = dict(entry)
+        else:
+            entry_snap = None
+
+    if entry_snap is None:
+        return JSONResponse(
+            {"ok": False, "error": "That build is no longer in memory — generate it again."},
+            status_code=404,
+        )
+
+    stem = entry_snap["stem"]
+    out_dir = entry_snap["out_dir"]
+    guide_path = os.path.join(out_dir, f"{stem}_assembly_guide.png")
+    gap_val = _clamp_spacing(gap if gap is not None else entry_snap["gap_mm"])
+    orient_val = _bool(auto_orient) if auto_orient is not None else bool(entry_snap.get("auto_orient", True))
+    ovh_val = _clamp_overhang(overhang_deg if overhang_deg is not None else entry_snap.get("overhang_deg", 45.0))
+
+    if entry_snap.get("guide_path") == guide_path and os.path.isfile(guide_path):
+        return FileResponse(guide_path, media_type="image/png",
+                            filename=f"{stem}_assembly_guide.png")
+
+    built = entry_snap.get("built")
+    if built is None and entry_snap.get("hit"):
+        built = _built_from_cache(entry_snap["hit"], entry_snap.get("source", ""),
+                                  require_watertight=False)
+    if not built:
+        return JSONResponse(
+            {"ok": False, "error": "Could not recover meshes for this build."},
+            status_code=404,
+        )
+
+    os.makedirs(out_dir, exist_ok=True)
+    try:
+        arranged = export.arrange_parts_on_bed(built, gap_mm=gap_val, auto_orient=orient_val, overhang_deg=ovh_val)
+        assembly_guide.render_assembly_guide(
+            built, arranged, guide_path, stem=stem,
+            connections=entry_snap.get("connections"),
+            markers=entry_snap.get("markers"),
+            params=entry_snap.get("params"),
+        )
+    except Exception as exc:
+        return JSONResponse({"ok": False, "error": f"Assembly guide failed: {exc}"}, status_code=500)
+
+    with _RECENT_LOCK:
+        live = _SEPARATED_SOURCES.get(export_token)
+        if live is not None:
+            live["guide_path"] = guide_path
+
+    return FileResponse(guide_path, media_type="image/png",
+                        filename=f"{stem}_assembly_guide.png")
 
 
 # Serve the rest of the front-end assets (kept last so /api and / win first).

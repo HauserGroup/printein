@@ -3,7 +3,7 @@
 //   cd scripts/guide_screens
 //   npm install && npx playwright install chromium
 //   node capture.mjs                      # against http://localhost:7860, 1TUP
-//   node capture.mjs --url https://pdb2print.org --id 1TUP
+//   node capture.mjs --url https://printein.example.org --id 1TUP
 //
 // Writes raw PNGs and the positions of the controls the guide points at to
 // raw/<theme>/. build_images.py turns those into the WebP files in
@@ -25,7 +25,7 @@ const ID = arg('--id', '1TUP');
 async function openPage(browser, vp, theme) {
   const ctx = await browser.newContext({ viewport: vp, deviceScaleFactor: 2, colorScheme: theme });
   // The welcome card would sit over every shot.
-  await ctx.addInitScript(() => { try { localStorage.setItem('pdb2print.welcome', 'screenshots'); } catch (e) {} });
+  await ctx.addInitScript(() => { try { localStorage.setItem('printein.welcome', 'screenshots'); } catch (e) {} });
   const p = await ctx.newPage();
   p.on('pageerror', e => console.log('page error:', e.message));
   await p.goto(URL);

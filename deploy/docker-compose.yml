@@ -1,6 +1,6 @@
 # Production deployment: the app behind Caddy, which handles HTTPS on its own.
 #
-#   cd /opt/pdb2print/deploy
+#   cd /opt/printein/deploy
 #   docker compose up -d --build
 #   docker builder prune -f          # see the note under `build:` below
 #
@@ -33,11 +33,11 @@ services:
       - ./tmp:/app/tmp
     environment:
       # Cache fills with whatever people build. Set to 1 to make it read-only.
-      - PDB2PRINT_CACHE_RO=0
+      - PRINTEIN_CACHE_RO=0
       # The cap has to fit the disk it shares. 96 GB total, ~15 GB of OS and
       # Docker images, ~10 GB of scratch: 25 GB of cache leaves real headroom.
       # The old default of 40 GB assumed the cache had the disk to itself.
-      - PDB2PRINT_CACHE_MAX_GB=25
+      - PRINTEIN_CACHE_MAX_GB=25
       # Python reads TMPDIR, so this is what puts mkdtemp under the mount above.
       - TMPDIR=/app/tmp
     healthcheck:

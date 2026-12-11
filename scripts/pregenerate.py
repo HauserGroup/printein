@@ -34,9 +34,9 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(HERE)
 sys.path.insert(0, ROOT)
 
-from pdb2print import presets                      # noqa: E402
-from pdb2print.cache import Cache, DEFAULT_CACHE_DIR, key_for   # noqa: E402
-from pdb2print.config import ConnectionParams      # noqa: E402
+from printein import presets                      # noqa: E402
+from printein.cache import Cache, DEFAULT_CACHE_DIR, key_for   # noqa: E402
+from printein.config import ConnectionParams      # noqa: E402
 
 DEFAULT_SPEC = os.path.join(HERE, "cache_spec.json")
 
@@ -110,16 +110,16 @@ def main() -> int:
         return 0
 
     # The directory the *server* writes to, not the module default.  Those are
-    # the same thing only when PDB2PRINT_CACHE_DIR is unset -- which is not how
+    # the same thing only when PRINTEIN_CACHE_DIR is unset -- which is not how
     # the VPS runs, so the plan was read from one directory while the builds
     # went to another: every entry reported "not cached", --force deleted
     # nothing, and the index was written where the site never looks.
-    cache_dir = os.environ.get("PDB2PRINT_CACHE_DIR", DEFAULT_CACHE_DIR)
+    cache_dir = os.environ.get("PRINTEIN_CACHE_DIR", DEFAULT_CACHE_DIR)
     cache = Cache(cache_dir)
     print(f"cache: {cache_dir}")
-    if os.environ.get("PDB2PRINT_CACHE_RO", "").strip().lower() in {
+    if os.environ.get("PRINTEIN_CACHE_RO", "").strip().lower() in {
             "1", "true", "on", "yes"}:
-        print("PDB2PRINT_CACHE_RO is set — every build would be discarded. "
+        print("PRINTEIN_CACHE_RO is set — every build would be discarded. "
               "Unset it and run again.")
         return 1
 

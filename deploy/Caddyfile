@@ -1,7 +1,7 @@
 # Caddy gets a certificate for each name listed here automatically, and redirects
 # www to the bare domain. To move the site to a different host, point the DNS at
 # the new server and change nothing here.
-pdb2print.org, www.pdb2print.org {
+printein.example.org, www.printein.example.org {
 	reverse_proxy app:7860 {
 		# Builds stream progress over Server-Sent Events. Without these the proxy
 		# buffers the stream and the progress bar sits at zero until the build

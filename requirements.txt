@@ -31,7 +31,7 @@ lib3mf>=2.3.0
 pygltflib>=1.16
 
 # Gradio is only needed by app.py, the standalone local UI. Nothing on the
-# serving path imports it -- not server.py, not the pdb2print package --
+# serving path imports it -- not server.py, not the printein package --
 # but the Dockerfile installs this file wholesale, so it was pulling gradio
 # and its transitive tree into the production image for code that never runs
 # there. Moved to requirements-app.txt:
@@ -43,3 +43,4 @@ pygltflib>=1.16
 # built-in stroke font, so neither is required for the pipeline to run.
 fonttools>=4.40
 mapbox_earcut>=1.0
+Pillow>=10.0

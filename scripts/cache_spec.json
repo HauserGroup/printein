@@ -22,12 +22,12 @@
     "",
     "Mind the size. One large complex is 40-60 MB across its 3MF, GLB and STL",
     "zip, so this list is roughly 1-1.5 GB. Check it against",
-    "PDB2PRINT_CACHE_MAX_GB before running.",
+    "PRINTEIN_CACHE_MAX_GB before running.",
     "",
     "Every entry has to be rebuilt after CACHE_VERSION changes:",
     "    python scripts/pregenerate.py --force",
     "",
-    "Fields: pdb_id, preset (a name from pdb2print/presets.py), and optional",
+    "Fields: pdb_id, preset (a name from printein/presets.py), and optional",
     "overrides (PrintParams fields; 'connections' may be given as an object)."
   ],
   "entries": [

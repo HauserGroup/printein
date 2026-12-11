@@ -28,8 +28,8 @@ import sys
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
-from pdb2print.cache import CACHE_VERSION, DEFAULT_CACHE_DIR  # noqa: E402
-from pdb2print.io import canonical_pdb_id  # noqa: E402
+from printein.cache import CACHE_VERSION, DEFAULT_CACHE_DIR  # noqa: E402
+from printein.io import canonical_pdb_id  # noqa: E402
 
 
 def _key(version, source, params) -> str:
@@ -42,7 +42,7 @@ def _key(version, source, params) -> str:
 
 def main(argv) -> int:
     root = argv[1] if len(argv) > 1 else os.environ.get(
-        "PDB2PRINT_CACHE_DIR", DEFAULT_CACHE_DIR)
+        "PRINTEIN_CACHE_DIR", DEFAULT_CACHE_DIR)
     if not os.path.isdir(root):
         print(f"no cache directory at {root}", file=sys.stderr)
         return 1

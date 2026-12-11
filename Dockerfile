@@ -1,10 +1,10 @@
-# The pdb2print container: FastAPI serving the static front end in frontend/.
+# The printein container: FastAPI serving the static front end in frontend/.
 #
 # In production it sits behind Caddy — see deploy/docker-compose.yml, which is
-# what runs pdb2print.org. Standalone, for a local check:
+# what runs printein.example.org. Standalone, for a local check:
 #
-#   docker build -t pdb2print .
-#   docker run --rm -p 7860:7860 pdb2print
+#   docker build -t printein .
+#   docker run --rm -p 7860:7860 printein
 FROM python:3.12-slim
 
 # libGL and libglib are needed by trimesh/pymeshlab's binary wheels; without them
@@ -35,7 +35,7 @@ COPY --chown=user . .
 # for repeatedly become instant without anyone guessing which those are in
 # advance. In production it is bind-mounted from the host and survives restarts.
 #
-# Set PDB2PRINT_CACHE_RO=1 to make it read-only — worth doing on a host with an
+# Set PRINTEIN_CACHE_RO=1 to make it read-only — worth doing on a host with an
 # ephemeral disk, where writes would be thrown away anyway.
 
 EXPOSE 7860

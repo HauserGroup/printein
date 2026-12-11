@@ -1,3 +1,13 @@
+---
+title: printein
+emoji: 🧬
+colorFrom: blue
+colorTo: green
+sdk: docker
+app_port: 7860
+short_description: Turn PDB/mmCIF structures into multi-part 3D prints
+---
+
 # printein
 
 Turn any PDB or mmCIF structure into multi-part, support-minimized 3D prints with bespoke display stands.

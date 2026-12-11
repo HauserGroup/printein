@@ -25,7 +25,7 @@ jobs:
           HF_TOKEN: ${{ secrets.HF_TOKEN }}
         run: |
           if [ -z "$HF_TOKEN" ]; then
-            echo "HF_TOKEN secret is not configured yet — skipping upload to HauserGroup/printein."
+            echo "HF_TOKEN secret is not configured yet — skipping Space upload."
             exit 0
           fi
           python - <<'PY'
@@ -33,9 +33,17 @@ jobs:
           from huggingface_hub import HfApi
 
           api = HfApi(token=os.environ["HF_TOKEN"])
+          user = api.whoami()["name"]
+          repo_id = f"{user}/printein"
+          api.create_repo(
+              repo_id=repo_id,
+              repo_type="space",
+              space_sdk="docker",
+              exist_ok=True,
+          )
           api.upload_folder(
               folder_path=".",
-              repo_id="HauserGroup/printein",
+              repo_id=repo_id,
               repo_type="space",
               commit_message=f"Sync from GitHub ({os.environ.get('GITHUB_SHA', '')[:7]})",
               ignore_patterns=[
@@ -61,4 +69,6 @@ jobs:
                   "icons/**",
               ],
           )
+          print(f"SPACE_URL=https://huggingface.co/spaces/{repo_id}")
+          print(f"APP_URL=https://{user.lower().replace('_', '-')}-printein.hf.space")
           PY

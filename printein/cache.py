@@ -435,6 +435,7 @@ class CachedObject:
     #: the moment the stand appeared, and in the exported 3MF.
     index: Optional[int] = None
     _label: str = ""
+    split_tag: Optional[str] = None
 
     n_atoms: int = 0
     n_residues: int = 0
@@ -444,17 +445,23 @@ class CachedObject:
         return self.mtype == MoleculeType.LIGAND
 
     def label(self) -> str:
-        return self._label or f"chain_{self.chain_id}_{self.mtype.value}"
+        base = self._label or f"chain_{self.chain_id}_{self.mtype.value}"
+        if self.split_tag and not base.endswith(f"_{self.split_tag}"):
+            return f"{base}_{self.split_tag}"
+        return base
 
     def display_name(self) -> str:
-        return self.name if self.name else f"Chain {self.chain_id}"
+        base = self.name if self.name else f"Chain {self.chain_id}"
+        return f"{base} ({self.split_tag})" if self.split_tag else base
 
     def object_name(self) -> str:
         if self.is_ligand:
             code = self.res_name or "LIG"
-            return f"ligand_{code}{'' if self.res_id is None else self.res_id}"
-        return (f"{self.name} ({self.chain_id})" if self.name
-                else f"Chain {self.chain_id}")
+            base = f"ligand_{code}{'' if self.res_id is None else self.res_id}"
+        else:
+            base = (f"{self.name} ({self.chain_id})" if self.name
+                    else f"Chain {self.chain_id}")
+        return f"{base} ({self.split_tag})" if self.split_tag else base
 
 
 def describe_objects(built) -> list:
@@ -475,6 +482,7 @@ def describe_objects(built) -> list:
             "res_name": getattr(chain, "res_name", None),
             "res_id": getattr(chain, "res_id", None),
             "index": getattr(chain, "index", None),
+            "split_tag": getattr(chain, "split_tag", None),
         })
     return out
 
@@ -495,6 +503,7 @@ def objects_from_meta(meta: dict) -> list:
             res_id=item.get("res_id"),
             index=item.get("index"),
             _label=str(item.get("label", "")),
+            split_tag=item.get("split_tag"),
         ))
     return out
 

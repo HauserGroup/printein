@@ -18,6 +18,7 @@ from typing import Dict, List, Optional, Sequence, Tuple
 
 import numpy as np
 from PIL import Image, ImageDraw, ImageFont
+from scipy.ndimage import binary_closing, binary_erosion
 from scipy.spatial import cKDTree
 
 from .config import MoleculeType, color_for_index, ligand_legend_color, _palette_index
@@ -80,18 +81,166 @@ def _sample_points(mesh, limit: int = 400, seed: int = 0) -> np.ndarray:
     return verts[idx]
 
 
-def _uniform_directions() -> np.ndarray:
+def _fibonacci_directions(n: int = 92) -> np.ndarray:
+    """Return ``n`` well-spaced unit directions over the unit sphere."""
+    n = max(12, int(n))
+    ga = np.pi * (3.0 - np.sqrt(5.0))
     dirs = []
-    for dx in (-1.0, 0.0, 1.0):
-        for dy in (-1.0, 0.0, 1.0):
-            for dz in (-1.0, 0.0, 1.0):
-                if dx == 0.0 and dy == 0.0 and dz == 0.0:
-                    continue
-                dirs.append(_unit([dx, dy, dz]))
+    for i in range(n):
+        y = 1.0 - (i / float(n - 1)) * 2.0
+        r = float(np.sqrt(max(0.0, 1.0 - y * y)))
+        theta = ga * i
+        dirs.append(_unit([np.cos(theta) * r, y, np.sin(theta) * r]))
     return np.array(dirs, dtype=float)
 
 
-_UNIFORM_DIRS = _uniform_directions()
+_FIBONACCI_DIRS = _fibonacci_directions(92)
+
+
+def _zbuf_blocked_metrics(
+    verts_a: np.ndarray,
+    verts_b: np.ndarray,
+    direction: np.ndarray,
+    cell: float,
+    tol: float = 0.8,
+) -> Tuple[float, float]:
+    """Return ``(blocked_area_fraction, max_penetration_mm)`` when sliding B along ``direction``.
+
+    Uses an exact 2D orthographic z-buffer onto the plane perpendicular to
+    ``direction``: if any point of stationary solid A has a higher projection
+    along ``direction`` than a point of moving solid B in the same column (by
+    more than ``tol`` mm), translating B straight along ``+direction`` to
+    infinity must intersect A.
+    """
+    d = _unit(direction)
+    ref = np.array([1.0, 0.0, 0.0]) if abs(d[0]) < 0.8 else np.array([0.0, 1.0, 0.0])
+    e1 = np.cross(d, ref)
+    e1 /= float(np.linalg.norm(e1)) or 1.0
+    e2 = np.cross(d, e1)
+
+    bx = verts_b @ e1
+    by = verts_b @ e2
+    bz = verts_b @ d
+    x0, x1 = float(bx.min()), float(bx.max())
+    y0, y1 = float(by.min()), float(by.max())
+
+    c = max(0.35, float(cell))
+    span_x = max(c, x1 - x0)
+    span_y = max(c, y1 - y0)
+    nx = int(np.ceil(span_x / c)) + 1
+    ny = int(np.ceil(span_y / c)) + 1
+    if max(nx, ny) > 220:
+        c = max(span_x, span_y) / 219.0
+        nx = max(1, int(np.ceil(span_x / c)) + 1)
+        ny = max(1, int(np.ceil(span_y / c)) + 1)
+
+    ax = verts_a @ e1
+    ay = verts_a @ e2
+    in_a = (ax >= x0) & (ax <= x1) & (ay >= y0) & (ay <= y1)
+    if not np.any(in_a):
+        return 0.0, 0.0
+
+    az = verts_a[in_a] @ d
+    aix = np.clip(((ax[in_a] - x0) / c).astype(np.int32), 0, nx - 1)
+    aiy = np.clip(((ay[in_a] - y0) / c).astype(np.int32), 0, ny - 1)
+    bix = np.clip(((bx - x0) / c).astype(np.int32), 0, nx - 1)
+    biy = np.clip(((by - y0) / c).astype(np.int32), 0, ny - 1)
+
+    a_max = np.full((nx, ny), -np.inf, dtype=float)
+    np.maximum.at(a_max, (aix, aiy), az)
+    b_min = np.full((nx, ny), np.inf, dtype=float)
+    np.minimum.at(b_min, (bix, biy), bz)
+
+    b_occ = np.isfinite(b_min)
+    b_count = int(np.count_nonzero(b_occ))
+    if b_count == 0:
+        return 0.0, 0.0
+    raw_ov = b_occ & np.isfinite(a_max) & ((a_max - b_min) > tol)
+    if not np.any(raw_ov):
+        return 0.0, 0.0
+    if nx >= 4 and ny >= 4:
+        ov = binary_erosion(binary_closing(raw_ov))
+        if not np.any(ov):
+            return 0.0, 0.0
+    else:
+        ov = raw_ov
+    blocked_frac = float(np.count_nonzero(ov)) / float(b_count)
+    max_depth = float(np.max(a_max[ov] - b_min[ov]))
+    return blocked_frac, max_depth
+
+
+def is_pair_linearly_clear(
+    mesh_a,
+    mesh_b,
+    extra_dirs: Optional[Sequence[np.ndarray]] = None,
+    max_verts: int = 25000,
+) -> Tuple[bool, np.ndarray, float, float]:
+    """Check if two meshes can be linearly separated without collision to infinity.
+
+    Always projects the smaller part against the larger stationary host so thin
+    peptides/ligands or curved pockets cannot sneak past coarse distance caps.
+    Returns ``(clear, best_direction, best_blocked_frac, best_depth_mm)`` where
+    ``best_direction`` points along B's exit relative to A when A is larger.
+    """
+    va_all = np.asarray(getattr(mesh_a, "vertices", mesh_a), dtype=float)
+    vb_all = np.asarray(getattr(mesh_b, "vertices", mesh_b), dtype=float)
+    if len(va_all) == 0 or len(vb_all) == 0:
+        return True, np.array([0.0, 0.0, 1.0], dtype=float), 0.0, 0.0
+
+    va = va_all[::max(1, len(va_all) // max_verts)] if len(va_all) > max_verts else va_all
+    vb = vb_all[::max(1, len(vb_all) // max_verts)] if len(vb_all) > max_verts else vb_all
+
+    # Move whichever part has smaller bounding-box volume relative to the larger
+    ext_a = np.maximum(0.1, va.max(axis=0) - va.min(axis=0))
+    ext_b = np.maximum(0.1, vb.max(axis=0) - vb.min(axis=0))
+    vol_a = float(np.prod(ext_a))
+    vol_b = float(np.prod(ext_b))
+
+    swapped = vol_a < vol_b
+    if swapped:
+        stat_v, mov_v, mov_ext = vb, va, ext_a
+    else:
+        stat_v, mov_v, mov_ext = va, vb, ext_b
+
+    com_stat = stat_v.mean(axis=0)
+    com_mov = mov_v.mean(axis=0)
+    cvec = _unit(com_mov - com_stat)
+
+    cand_dirs: List[np.ndarray] = []
+    if extra_dirs:
+        for ax in extra_dirs:
+            u = _unit(ax)
+            cand_dirs.append(-u if swapped else u)
+            cand_dirs.append(u if swapped else -u)
+    cand_dirs.append(cvec)
+    cand_dirs.append(-cvec)
+    for u in _FIBONACCI_DIRS:
+        if not any(float(np.dot(u, d)) > 0.975 for d in cand_dirs):
+            cand_dirs.append(u)
+
+    min_ext_mov = float(np.min(mov_ext))
+    cell = min(1.5, max(0.35, min_ext_mov / 10.0))
+
+    best_dir = cvec
+    best_frac = 1.0
+    best_depth = 1e9
+    for d in cand_dirs:
+        frac, dep = _zbuf_blocked_metrics(stat_v, mov_v, d, cell=cell, tol=0.8)
+        if frac == 0.0:
+            best_dir, best_frac, best_depth = d, 0.0, 0.0
+            break
+        if (frac, dep) < (best_frac, best_depth):
+            best_dir, best_frac, best_depth = d, frac, dep
+
+    small_part = min_ext_mov < 12.0
+    blocked = (
+        (best_frac >= 0.04 and best_depth >= 3.0)
+        or (best_frac >= 0.02 and best_depth >= 12.0)
+        or (small_part and best_frac >= 0.06 and best_depth >= 1.5)
+    )
+    clear = not blocked
+    out_dir = -best_dir if swapped else best_dir
+    return clear, _unit(out_dir), float(best_frac), float(best_depth)
 
 
 # ---------------------------------------------------------------------------
@@ -130,32 +279,6 @@ def _conn_pair_label(connections, cid_a: str, cid_b: str, src_a, src_b) -> str:
     return "fit"
 
 
-def _direction_is_clear(mesh_a, tri_tree, tri_c, tri_n, pts_b: np.ndarray,
-                        direction: np.ndarray) -> bool:
-    """Return True if shifting ``pts_b`` along ``direction`` clears ``mesh_a``."""
-    b_lo, b_hi = mesh_a.bounds
-    margin = 0.25
-    max_hits = max(2, int(0.015 * len(pts_b)))
-    for dist_step in (1.2, 3.0, 6.0, 11.0, 18.0):
-        shifted = pts_b + dist_step * direction[None, :]
-        in_box = np.all((shifted >= b_lo - margin) & (shifted <= b_hi + margin), axis=1)
-        if not np.any(in_box):
-            continue
-        q = shifted[in_box]
-        d_tri, idx = tri_tree.query(q, k=1)
-        near = d_tri < 3.5
-        if not np.any(near):
-            continue
-        qn = q[near]
-        in_idx = idx[near]
-        # Negative dot with outward triangle normal means point sits inside solid A.
-        depth = np.einsum("ij,ij->i", qn - tri_c[in_idx], tri_n[in_idx])
-        hits = int(np.count_nonzero(depth < -0.55))
-        if hits > max_hits:
-            return False
-    return True
-
-
 def check_reassemblability(
     assembled_built: Sequence[Tuple[object, object]],
     connections=None,
@@ -181,22 +304,10 @@ def check_reassemblability(
     surf_clouds = [_sample_points(m, 500, seed=k) for k, (_i, _c, m) in enumerate(mol_parts)]
     trees = [cKDTree(pts) for pts in surf_clouds]
 
-    tri_cache = {}
-    for k, (_idx, _ch, mesh) in enumerate(mol_parts):
-        tc = np.asarray(mesh.triangles_center, float)
-        tn = np.asarray(mesh.face_normals, float)
-        if len(tc) > 4000:
-            step = max(1, len(tc) // 4000)
-            tc = tc[::step]
-            tn = tn[::step]
-        tri_cache[k] = (cKDTree(tc), tc, tn)
-
     pairs = []
     warnings = []
     for a_pos in range(len(mol_parts)):
         orig_a, ch_a, m_a = mol_parts[a_pos]
-        com_a = np.asarray(m_a.centroid if m_a.is_watertight else m_a.vertices.mean(axis=0), float)
-        tri_tree_a, tri_c_a, tri_n_a = tri_cache[a_pos]
         for b_pos in range(a_pos + 1, len(mol_parts)):
             orig_b, ch_b, m_b = mol_parts[b_pos]
             # Bounding-box proximity guard
@@ -209,26 +320,10 @@ def check_reassemblability(
             if min_gap > 2.5 and not mk_list:
                 continue
 
-            com_b = np.asarray(m_b.centroid if m_b.is_watertight else m_b.vertices.mean(axis=0), float)
-            cand_dirs: List[np.ndarray] = []
-            for _kind, ax in mk_list:
-                cand_dirs.append(_unit(ax))
-                cand_dirs.append(-_unit(ax))
-            cvec = _unit(com_b - com_a)
-            cand_dirs.append(cvec)
-            cand_dirs.append(-cvec)
-            for u in _UNIFORM_DIRS:
-                if not any(float(np.dot(u, d)) > 0.97 for d in cand_dirs):
-                    cand_dirs.append(u)
-
-            pts_b = _sample_points(m_b, 350, seed=100 + b_pos)
-            best_dir = cvec
-            clear = False
-            for d in cand_dirs:
-                if _direction_is_clear(m_a, tri_tree_a, tri_c_a, tri_n_a, pts_b, d):
-                    best_dir = d
-                    clear = True
-                    break
+            extra_axes = [ax for _kind, ax in mk_list] if mk_list else None
+            clear, best_dir, _best_frac, _best_depth = is_pair_linearly_clear(
+                m_a, m_b, extra_dirs=extra_axes
+            )
 
             jtype = (
                 mk_list[0][0]

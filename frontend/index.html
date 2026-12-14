@@ -3801,13 +3801,22 @@
       swatch.style.background = c.color;
       pill.appendChild(swatch);
       if (c.name) {
+        const tagMatch = c.name.match(/^(.*?)(\s*\((?:half\d+|pin\d+|CPK)\))$/);
+        const mainText = tagMatch ? tagMatch[1] : c.name;
+        const tagText = tagMatch ? tagMatch[2].trim() : '';
         const name = document.createElement('span');
         name.className = 'pill-name';
-        name.textContent = c.name;
+        name.textContent = mainText;
+        pill.appendChild(name);
+        if (tagText) {
+          const tag = document.createElement('span');
+          tag.className = 'pill-cid';
+          tag.textContent = tagText;
+          pill.appendChild(tag);
+        }
         const cid = document.createElement('span');
         cid.className = 'pill-cid';
         cid.textContent = c.id;
-        pill.appendChild(name);
         pill.appendChild(cid);
         pill.title = `${c.name} (chain ${c.id})`;
       } else {
@@ -8037,7 +8046,7 @@
 
     // the recipe
     const est = $('#size-est').textContent;
-    const size = est.indexOf('≈') === 0 ? est.replace('≈ ', '').replace(' (W×H×D)', '') : null;
+    const size = est.indexOf('≈') === 0 ? est.replace('≈ ', '').replace(' mm (W×H×D)', '').replace(' (W×H×D)', '') : null;
     const bits = [
       '<b>' + P_NAME[groups.protein_rep()] + '</b> protein',
       '<b>' + N_NAME[groups.nucleic_rep()] + '</b> DNA',

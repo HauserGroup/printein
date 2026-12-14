@@ -51,7 +51,7 @@ import dataclasses
 import logging
 import math
 from dataclasses import dataclass, field
-from typing import List, Optional, Tuple
+from typing import Dict, List, Optional, Tuple
 
 import numpy as np
 
@@ -819,23 +819,266 @@ def assess_ligand_accessibility(
     }
 
 
+def _manifold_verts(solid) -> np.ndarray:
+    """Fast raw XYZ vertex array from a manifold3d solid."""
+    mesh = solid.to_mesh()
+    return np.asarray(mesh.vert_properties)[:, :3].astype(np.float64)
+
+
+def _heal_split_halves(h1, h2, cut_normal: Optional[np.ndarray] = None):
+    """Eliminate disconnected satellite islands created by planar slicing.
+
+    If planar intersection splits a winding chain/helix into multiple
+    disconnected components on one side of the cut plane, reassign any secondary
+    islands onto the opposite half (nudged 0.05 mm across ``cut_normal`` so
+    manifold3d avoids coplanar union stalls).  Returns ``(h1, h2, had_islands)``.
+    """
+    d1 = h1.decompose()
+    d2 = h2.decompose()
+    had_islands = (len(d1) > 1 or len(d2) > 1)
+    n = np.asarray(cut_normal, dtype=float) if cut_normal is not None else np.zeros(3, dtype=float)
+    eps = 0.05
+    for _ in range(3):
+        if len(d1) <= 1 and len(d2) <= 1:
+            break
+        if len(d1) > 1:
+            d1_sorted = sorted(d1, key=_volume, reverse=True)
+            h1 = d1_sorted[0]
+            shifted = [x.translate((-eps * n).tolist()) if eps > 0 else x for x in d1_sorted[1:]]
+            h2 = _manifold.union([h2, *shifted])
+        d2 = h2.decompose()
+        if len(d2) > 1:
+            d2_sorted = sorted(d2, key=_volume, reverse=True)
+            h2 = d2_sorted[0]
+            shifted = [x.translate((eps * n).tolist()) if eps > 0 else x for x in d2_sorted[1:]]
+            h1 = _manifold.union([h1, *shifted])
+        d1 = h1.decompose()
+        d2 = h2.decompose()
+    return h1, h2, had_islands
+
+
+def _expanded_cut_normals(primary_normals: List[np.ndarray]) -> List[np.ndarray]:
+    """Build a deduplicated hemisphere of candidate cut normals, priority first."""
+    base_extra = [
+        np.array([0.0, 0.0, 1.0]),
+        np.array([1.0, 0.0, 0.0]),
+        np.array([0.0, 1.0, 0.0]),
+        np.array([1.0, 1.0, 0.0]),
+        np.array([1.0, -1.0, 0.0]),
+        np.array([1.0, 0.0, 1.0]),
+        np.array([1.0, 0.0, -1.0]),
+        np.array([0.0, 1.0, 1.0]),
+        np.array([0.0, 1.0, -1.0]),
+        np.array([1.0, 1.0, 1.0]),
+        np.array([1.0, -1.0, 1.0]),
+        np.array([1.0, 1.0, -1.0]),
+        np.array([-1.0, 1.0, 1.0]),
+    ]
+    out: List[np.ndarray] = []
+    for raw in [*primary_normals, *base_extra]:
+        v = np.asarray(raw, dtype=float)
+        nl = float(np.linalg.norm(v))
+        if nl < 1e-9:
+            continue
+        u = v / nl
+        if any(abs(float(np.dot(u, ex))) > 0.96 for ex in out):
+            continue
+        out.append(u)
+    return out
+
+
+def _find_clean_two_piece_cut(
+    H,
+    host_mesh,
+    cand_centers: List[np.ndarray],
+    cand_normals: List[np.ndarray],
+    mate_mesh=None,
+    min_balance: float = 0.14,
+):
+    """Find a 2-piece planar cut producing two 1-component halves that free ``mate_mesh``."""
+    from . import assembly_guide
+
+    h_vol = _volume(H)
+    if h_vol <= 1e-6:
+        return None
+    h_bounds = host_mesh.bounds
+    extent = float(max(h_bounds[1] - h_bounds[0])) * 3.0 + 10.0
+    normals = _expanded_cut_normals(cand_normals)
+
+    candidates = []
+    tested = 0
+
+    pri_n = normals[: min(10, len(normals))]
+    ext_n = normals[len(pri_n):]
+    passes = [(cand_centers, pri_n), (cand_centers[:1], ext_n)]
+
+    for centers_p, norms_p in passes:
+        for center in centers_p:
+            for n in norms_p:
+                if tested >= 26:
+                    break
+                tested += 1
+                e1, e2 = _orthonormal_basis(n)
+                axes = np.array([e1, e2, n])
+                half_ext = np.array([extent, extent, extent])
+                box_pos = _manifold.oriented_box(center + n * extent, axes, half_ext)
+                box_neg = _manifold.oriented_box(center - n * extent, axes, half_ext)
+                try:
+                    h1 = _manifold.intersection(H, box_pos)
+                    h2 = _manifold.intersection(H, box_neg)
+                except Exception:
+                    continue
+                if h1.is_empty() or h2.is_empty():
+                    continue
+                v1, v2 = _volume(h1), _volume(h2)
+                balance = min(v1, v2) / h_vol
+                if balance < 0.08:
+                    continue
+
+                d1 = h1.decompose()
+                d2 = h2.decompose()
+                native_clean = (len(d1) == 1 and len(d2) == 1)
+
+                if mate_mesh is not None:
+                    try:
+                        vh1 = _manifold_verts(h1)
+                        vh2 = _manifold_verts(h2)
+                        c1, _, f1, _ = assembly_guide.is_pair_linearly_clear(vh1, mate_mesh)
+                        c2, _, f2, _ = assembly_guide.is_pair_linearly_clear(vh2, mate_mesh)
+                        free_count = int(c1) + int(c2)
+                        sum_frac = float(f1 + f2)
+                    except Exception:
+                        free_count = 0
+                        sum_frac = 2.0
+                else:
+                    free_count = 2
+                    sum_frac = 0.0
+
+                score = (
+                    free_count,
+                    round(-sum_frac, 4),
+                    int(native_clean),
+                    int(balance >= min_balance),
+                    min(balance, 0.45),
+                )
+                cand_entry = (score, h1, h2, center, n, native_clean, free_count, balance)
+                candidates.append(cand_entry)
+
+                if mate_mesh is not None:
+                    if free_count == 2 and native_clean and balance >= 0.22:
+                        return (h1, h2, center, n, False, free_count, balance)
+                else:
+                    if native_clean and balance >= 0.35:
+                        return (h1, h2, center, n, False, free_count, balance)
+        if candidates and (mate_mesh is None or max(c[6] for c in candidates) == 2):
+            break
+
+    if not candidates:
+        return None
+
+    candidates.sort(key=lambda c: c[0], reverse=True)
+    best_final = None
+    best_final_score = None
+    for _score, h1, h2, center, n, native_clean, free_count, balance in candidates[:3]:
+        if native_clean:
+            cand = (h1, h2, center, n, False, free_count, balance)
+            if best_final_score is None or _score > best_final_score:
+                best_final_score = _score
+                best_final = cand
+            if mate_mesh is None or free_count == 2:
+                return best_final
+            continue
+
+        hh1, hh2, had_islands = _heal_split_halves(h1, h2, cut_normal=n)
+        if len(hh1.decompose()) != 1 or len(hh2.decompose()) != 1:
+            continue
+        v1, v2 = _volume(hh1), _volume(hh2)
+        h_bal = min(v1, v2) / h_vol
+        if h_bal < 0.08:
+            continue
+        if mate_mesh is not None:
+            try:
+                vh1 = _manifold_verts(hh1)
+                vh2 = _manifold_verts(hh2)
+                c1, _, f1, _ = assembly_guide.is_pair_linearly_clear(vh1, mate_mesh)
+                c2, _, f2, _ = assembly_guide.is_pair_linearly_clear(vh2, mate_mesh)
+                h_fc = int(c1) + int(c2)
+                h_sf = float(f1 + f2)
+            except Exception:
+                h_fc = 0
+                h_sf = 2.0
+        else:
+            h_fc = 2
+            h_sf = 0.0
+
+        fscore = (
+            h_fc,
+            round(-h_sf, 4),
+            int(not had_islands),
+            int(h_bal >= min_balance),
+            min(h_bal, 0.45),
+        )
+        cand = (hh1, hh2, center, n, had_islands, h_fc, h_bal)
+        if best_final_score is None or fscore > best_final_score:
+            best_final_score = fscore
+            best_final = cand
+        if h_fc == 2:
+            return best_final
+
+    return best_final
+
+
+def _finalise_half_mesh(solid, min_frac: float = 0.01):
+    """Repair manifold half and strip any sub-1% disconnected triangle speck."""
+    from . import meshops
+
+    mesh = meshops.repair(_manifold.to_trimesh(solid), min_component_frac=min_frac)
+    if not mesh.is_watertight:
+        return None
+    comps = mesh.split(only_watertight=False)
+    if len(comps) > 1:
+        comps_sorted = sorted(comps, key=lambda c: abs(float(c.volume)), reverse=True)
+        tot = sum(abs(float(c.volume)) for c in comps_sorted) or 1.0
+        lead = comps_sorted[0]
+        if abs(float(lead.volume)) / tot >= 0.985 and lead.is_watertight:
+            return lead
+        return None
+    return mesh
+
+
+def _tag_flat_normal(mesh, cut_center: np.ndarray, flat_outward_normal: np.ndarray) -> None:
+    """Record ``cut_flat_normal`` if ``mesh`` sits cleanly on the cut plane (no island overhang)."""
+    verts = np.asarray(mesh.vertices, float)
+    if not len(verts):
+        return
+    proj = (verts - cut_center) @ (-flat_outward_normal)
+    # Require vertices on the cut side to stop within 0.35 mm of the cut plane
+    if float(proj.min()) >= -0.35:
+        mesh.metadata["cut_flat_normal"] = [float(x) for x in flat_outward_normal]
+
+
 def _add_cut_face_joints(h1, h2, host_mesh, cut_center: np.ndarray,
                          cut_normal: np.ndarray, avoid_center: Optional[np.ndarray],
                          avoid_radius: float, joint_mode: str,
-                         params: PrintParams, host_chain: Chain):
+                         params: PrintParams, host_chain: Chain,
+                         mate_mesh=None):
     """Add either press-fit magnet pockets or printable D-keyed snap pins to a flat cut."""
+    from scipy.spatial import cKDTree
     from . import meshops
 
     markers: List[dict] = []
     notes: List[str] = []
     pin_parts: List = []
 
-    h_verts = np.asarray(host_mesh.vertices, float)
+    try:
+        h_verts = _manifold_verts(h1)
+    except Exception:
+        h_verts = np.asarray(host_mesh.vertices, float)
     rel_h = h_verts - cut_center
     z_h = rel_h @ cut_normal
-    near_plane = np.abs(z_h) <= 2.5
+    near_plane = np.abs(z_h) <= 0.35
     if not np.any(near_plane):
-        near_plane = np.abs(z_h) <= 6.0
+        near_plane = np.abs(z_h) <= 2.5
     if not np.any(near_plane):
         return h1, h2, pin_parts, markers, notes
 
@@ -847,19 +1090,34 @@ def _add_cut_face_joints(h1, h2, host_mesh, cut_center: np.ndarray,
 
     ux_lo, ux_hi = float(px.min()), float(px.max())
     uy_lo, uy_hi = float(py.min()), float(py.max())
-    gx = np.linspace(ux_lo, ux_hi, 10)
-    gy = np.linspace(uy_lo, uy_hi, 10)
+    gx = np.linspace(ux_lo, ux_hi, 14)
+    gy = np.linspace(uy_lo, uy_hi, 14)
     gxx, gyy = np.meshgrid(gx, gy)
     grid_2d = np.column_stack([gxx.ravel(), gyy.ravel()])
 
-    cx_m, cy_m = float(np.mean(px)), float(np.mean(py))
+    # Keep only interior candidates within the actual cut cross-section
     wall_2d = np.column_stack([px, py])
-    if len(wall_2d) > 60:
-        wall_2d = wall_2d[::max(1, len(wall_2d) // 60)]
-    inward_2d = wall_2d * 0.72 + np.array([[cx_m * 0.28, cy_m * 0.28]])
+    wall_tree = cKDTree(wall_2d)
+    d_wall, _ = wall_tree.query(grid_2d, k=1)
+    interior_grid = grid_2d[d_wall <= max(3.0, 0.25 * max(ux_hi - ux_lo, uy_hi - uy_lo))]
+    if len(wall_2d) > 80:
+        wall_sample = wall_2d[::max(1, len(wall_2d) // 80)]
+    else:
+        wall_sample = wall_2d
+    cx_m, cy_m = float(np.mean(px)), float(np.mean(py))
+    inward_2d = wall_sample * 0.72 + np.array([[cx_m * 0.28, cy_m * 0.28]])
 
-    cand_2d = np.vstack([grid_2d, inward_2d, wall_2d])
-    if avoid_center is not None and avoid_radius > 0.0:
+    cand_2d = np.vstack([interior_grid, inward_2d]) if len(interior_grid) else inward_2d
+
+    # Exclude points near mate_mesh (using exact 2D distance when available)
+    mate_tree_2d = None
+    if mate_mesh is not None:
+        mv = np.asarray(getattr(mate_mesh, "vertices", mate_mesh), float)
+        rel_m = mv - cut_center
+        m_near = rel_m[np.abs(rel_m @ cut_normal) <= 3.5]
+        if len(m_near):
+            mate_tree_2d = cKDTree(np.column_stack([m_near @ e1, m_near @ e2]))
+    elif avoid_center is not None and avoid_radius > 0.0:
         av_e1 = float((avoid_center - cut_center) @ e1)
         av_e2 = float((avoid_center - cut_center) @ e2)
         av_r = np.hypot(cand_2d[:, 0] - av_e1, cand_2d[:, 1] - av_e2)
@@ -868,9 +1126,11 @@ def _add_cut_face_joints(h1, h2, host_mesh, cut_center: np.ndarray,
     if not len(cand_2d):
         return h1, h2, pin_parts, markers, notes
 
-    radii_2d = np.hypot(cand_2d[:, 0], cand_2d[:, 1])
+    radii_2d = np.hypot(cand_2d[:, 0] - cx_m, cand_2d[:, 1] - cy_m)
     med_r = float(np.median(radii_2d))
     cand_2d = cand_2d[np.argsort(np.abs(radii_2d - med_r))]
+    if len(cand_2d) > 48:
+        cand_2d = cand_2d[np.linspace(0, len(cand_2d) - 1, 48, dtype=int)]
 
     if joint_mode == "magnets":
         mag_d = float(getattr(conn, "connector_diameter_mm", 4.0) or 4.0)
@@ -887,9 +1147,15 @@ def _add_cut_face_joints(h1, h2, host_mesh, cut_center: np.ndarray,
         for pt2 in cand_2d:
             if len(placed_2d) >= 2:
                 break
-            if any(float(np.linalg.norm(pt2 - p)) < max(fit_d * 2.2, 6.0) for p in placed_2d):
+            if mate_tree_2d is not None:
+                dm, _ = mate_tree_2d.query(pt2, k=1)
+                if float(dm) < fit_r + 1.8:
+                    continue
+            if any(float(np.linalg.norm(pt2 - p)) < max(fit_d * 2.5, 7.0) for p in placed_2d):
                 continue
             world_pt = cut_center + pt2[0] * e1 + pt2[1] * e2
+            guard_r = fit_r + 1.0
+            guard_d = cut_depth + 1.2
             if is_sq:
                 axes = np.array([e1, e2, cut_normal])
                 t1 = _manifold.oriented_box(
@@ -899,6 +1165,14 @@ def _add_cut_face_joints(h1, h2, host_mesh, cut_center: np.ndarray,
                 t2 = _manifold.oriented_box(
                     world_pt - cut_normal * (0.5 * cut_depth - 0.1),
                     axes, [fit_r, fit_r, 0.5 * (cut_depth + 0.2)],
+                )
+                g1 = _manifold.oriented_box(
+                    world_pt + cut_normal * (0.5 * guard_d),
+                    axes, [guard_r, guard_r, 0.5 * guard_d],
+                )
+                g2 = _manifold.oriented_box(
+                    world_pt - cut_normal * (0.5 * guard_d),
+                    axes, [guard_r, guard_r, 0.5 * guard_d],
                 )
             else:
                 t1 = _manifold.frustum(
@@ -911,15 +1185,28 @@ def _add_cut_face_joints(h1, h2, host_mesh, cut_center: np.ndarray,
                     world_pt - cut_normal * cut_depth,
                     fit_r, fit_r,
                 )
+                g1 = _manifold.frustum(
+                    world_pt + cut_normal * 0.05,
+                    world_pt + cut_normal * guard_d,
+                    guard_r, guard_r,
+                )
+                g2 = _manifold.frustum(
+                    world_pt - cut_normal * 0.05,
+                    world_pt - cut_normal * guard_d,
+                    guard_r, guard_r,
+                )
             try:
-                ov1 = _volume(_manifold.intersection(h1, t1))
-                ov2 = _volume(_manifold.intersection(h2, t2))
-                target_vol = (fit_d * fit_d if is_sq else math.pi * fit_r * fit_r) * cut_depth
-                if ov1 < 0.75 * target_vol or ov2 < 0.75 * target_vol:
+                gv1 = _volume(g1)
+                gv2 = _volume(g2)
+                if _volume(_manifold.intersection(h1, g1)) < 0.94 * gv1:
+                    continue
+                if _volume(_manifold.intersection(h2, g2)) < 0.94 * gv2:
                     continue
                 nh1 = _manifold.difference(h1, t1)
                 nh2 = _manifold.difference(h2, t2)
                 if nh1.is_empty() or nh2.is_empty():
+                    continue
+                if len(nh1.decompose()) != 1 or len(nh2.decompose()) != 1:
                     continue
                 h1, h2 = nh1, nh2
                 placed_2d.append(pt2)
@@ -943,7 +1230,7 @@ def _add_cut_face_joints(h1, h2, host_mesh, cut_center: np.ndarray,
     pin_axes = np.array([e1, e2, cut_normal])
     clr = float(getattr(conn, "snap_clearance_mm", 0.18) or 0.18)
     placed_2d = []
-    for r_pin, half_l in ((1.9, 3.2), (1.35, 2.2)):
+    for r_pin, half_l in ((1.9, 3.2), (1.35, 2.2), (1.0, 1.8)):
         if len(placed_2d) >= 2:
             break
         r_sock = r_pin + clr
@@ -952,9 +1239,15 @@ def _add_cut_face_joints(h1, h2, host_mesh, cut_center: np.ndarray,
         d_lim_s = d_lim + clr + 0.12
         lead = 0.45
         chamfer = min(0.55, half_l * 0.25)
+        guard_r = r_sock + 0.9
+        guard_d = sock_d + 1.1
         for pt2 in cand_2d:
             if len(placed_2d) >= 2:
                 break
+            if mate_tree_2d is not None:
+                dm, _ = mate_tree_2d.query(pt2, k=1)
+                if float(dm) < r_sock + 1.8:
+                    continue
             if any(float(np.linalg.norm(pt2 - p)) < max(r_sock * 4.5, 6.0) for p in placed_2d):
                 continue
             world_pt = cut_center + pt2[0] * e1 + pt2[1] * e2
@@ -974,11 +1267,21 @@ def _add_cut_face_joints(h1, h2, host_mesh, cut_center: np.ndarray,
                 ])
                 t1 = _manifold.intersection(c1, clip_s)
                 t2 = _manifold.intersection(c2, clip_s)
-                ov1 = _volume(_manifold.intersection(h1, t1))
-                ov2 = _volume(_manifold.intersection(h2, t2))
-                # Full D-section socket is ~85% of full cylinder volume
-                target_vol = 0.72 * math.pi * r_sock * r_sock * sock_d
-                if ov1 < 0.72 * target_vol or ov2 < 0.72 * target_vol:
+
+                # Safety guard probe: ensure solid wall surrounds & backs socket (no through-holes)
+                g1 = _manifold.frustum(
+                    world_pt + cut_normal * 0.05,
+                    world_pt + cut_normal * guard_d,
+                    guard_r, guard_r,
+                )
+                g2 = _manifold.frustum(
+                    world_pt - cut_normal * 0.05,
+                    world_pt - cut_normal * guard_d,
+                    guard_r, guard_r,
+                )
+                if _volume(_manifold.intersection(h1, g1)) < 0.93 * _volume(g1):
+                    continue
+                if _volume(_manifold.intersection(h2, g2)) < 0.93 * _volume(g2):
                     continue
 
                 shaft = _manifold.union([
@@ -1001,12 +1304,14 @@ def _add_cut_face_joints(h1, h2, host_mesh, cut_center: np.ndarray,
                 if pin_solid.is_empty():
                     continue
                 pin_mesh = meshops.repair(_manifold.to_trimesh(pin_solid), min_component_frac=0.05)
-                if not pin_mesh.is_watertight:
+                if not pin_mesh.is_watertight or len(pin_mesh.split(only_watertight=False)) != 1:
                     continue
 
                 nh1 = _manifold.difference(h1, t1)
                 nh2 = _manifold.difference(h2, t2)
                 if nh1.is_empty() or nh2.is_empty():
+                    continue
+                if len(nh1.decompose()) != 1 or len(nh2.decompose()) != 1:
                     continue
                 h1, h2 = nh1, nh2
                 placed_2d.append(pt2)
@@ -1038,16 +1343,10 @@ def _add_cut_face_joints(h1, h2, host_mesh, cut_center: np.ndarray,
 def _split_host_for_ligand(host_chain: Chain, host_mesh, lig_mesh,
                            params: PrintParams, joint_mode: Optional[str] = None):
     """Slice ``host_mesh`` through ``lig_mesh``'s pocket into two flat-faced halves."""
-    from . import meshops
-
     try:
         H = _manifold.from_trimesh(host_mesh)
     except Exception:
         return None, [], ["Could not convert enclosing host to manifold for clamshell split."]
-
-    h_vol = _volume(H)
-    if h_vol <= 1e-6:
-        return None, [], []
 
     lig_verts = np.asarray(lig_mesh.vertices, float)
     try:
@@ -1063,44 +1362,13 @@ def _split_host_for_ligand(host_chain: Chain, host_mesh, lig_mesh,
     except Exception:
         normals = [np.array([0.0, 0.0, 1.0]), np.array([1.0, 0.0, 0.0]), np.array([0.0, 1.0, 0.0])]
 
-    h_bounds = host_mesh.bounds
-    extent = float(max(h_bounds[1] - h_bounds[0])) * 3.0 + 10.0
-
-    best_split = None
-    best_balance = -1.0
-    best_normal = None
-
-    for n_raw in normals:
-        n = np.asarray(n_raw, float)
-        nl = float(np.linalg.norm(n))
-        if nl < 1e-9:
-            continue
-        n = n / nl
-        e1, e2 = _orthonormal_basis(n)
-        axes = np.array([e1, e2, n])
-        half_ext = np.array([extent, extent, extent])
-        box_pos = _manifold.oriented_box(lig_center + n * extent, axes, half_ext)
-        box_neg = _manifold.oriented_box(lig_center - n * extent, axes, half_ext)
-        try:
-            h1 = _manifold.intersection(H, box_pos)
-            h2 = _manifold.intersection(H, box_neg)
-        except Exception:
-            continue
-        v1, v2 = _volume(h1), _volume(h2)
-        if v1 <= 1e-6 or v2 <= 1e-6:
-            continue
-        balance = min(v1, v2) / h_vol
-        if balance > best_balance:
-            best_balance = balance
-            best_split = (h1, h2)
-            best_normal = n
-        if balance >= 0.12:
-            break
-
-    if best_split is None or best_normal is None:
+    best = _find_clean_two_piece_cut(
+        H, host_mesh, [lig_center], normals, mate_mesh=lig_verts, min_balance=0.12
+    )
+    if best is None:
         return None, [], [f"Clamshell split could not divide {host_chain.display_name()} cleanly."]
 
-    h1, h2 = best_split
+    h1, h2, best_center, best_normal, _had_islands, _free_cnt, _bal = best
     conn = getattr(params, "connections", None)
     if joint_mode is None:
         sbm = getattr(params, "split_blocking_mode", SplitBlockingMode.WARN)
@@ -1115,16 +1383,19 @@ def _split_host_for_ligand(host_chain: Chain, host_mesh, lig_mesh,
     avoid_r = lig_r2 + 4.5
 
     h1, h2, pin_parts, markers, notes = _add_cut_face_joints(
-        h1, h2, host_mesh, lig_center, best_normal,
+        h1, h2, host_mesh, best_center, best_normal,
         avoid_center=lig_center, avoid_radius=avoid_r,
         joint_mode=joint_mode, params=params, host_chain=host_chain,
+        mate_mesh=lig_verts,
     )
 
-    m1 = meshops.repair(_manifold.to_trimesh(h1), min_component_frac=0.01)
-    m2 = meshops.repair(_manifold.to_trimesh(h2), min_component_frac=0.01)
-    if not (m1.is_watertight and m2.is_watertight):
-        return None, [], [f"Clamshell split of {host_chain.display_name()} produced non-watertight half."]
+    m1 = _finalise_half_mesh(h1, min_frac=0.01)
+    m2 = _finalise_half_mesh(h2, min_frac=0.01)
+    if m1 is None or m2 is None:
+        return None, [], [f"Clamshell split of {host_chain.display_name()} produced invalid or fragmented half."]
 
+    _tag_flat_normal(m1, best_center, -best_normal)
+    _tag_flat_normal(m2, best_center, best_normal)
     c1 = dataclasses.replace(host_chain, split_tag="half1")
     c2 = dataclasses.replace(host_chain, split_tag="half2")
     return [(c1, m1), (c2, m2), *pin_parts], markers, notes
@@ -1269,16 +1540,11 @@ def _split_chain_for_mate(host_chain: Chain, host_mesh, mate_mesh,
                           joint_mode: str, params: PrintParams):
     """Slice an interlocking polymer ``host_chain`` into two flat-cut halves around ``mate_mesh``."""
     from scipy.spatial import cKDTree
-    from . import meshops
 
     try:
         H = _manifold.from_trimesh(host_mesh)
     except Exception:
         return None, [], [f"Could not convert {host_chain.display_name()} to manifold for splitting."]
-
-    h_vol = _volume(H)
-    if h_vol <= 1e-6:
-        return None, [], []
 
     hv = np.asarray(host_mesh.vertices, float)
     mv = np.asarray(mate_mesh.vertices, float)
@@ -1300,103 +1566,57 @@ def _split_chain_for_mate(host_chain: Chain, host_mesh, mate_mesh,
         host_com = hv.mean(axis=0)
 
     normals: List[np.ndarray] = []
-    delta = mate_com - host_com
-    if float(np.linalg.norm(delta)) > 1e-6:
-        normals.append(delta / float(np.linalg.norm(delta)))
     try:
         _u, _s, vh = np.linalg.svd(m_sub - m_sub.mean(axis=0), full_matrices=False)
+        axis_long = vh[0] / (float(np.linalg.norm(vh[0])) or 1.0)
+        u_rad, v_rad = _orthonormal_basis(axis_long)
+        for deg in (0, 30, 60, 90, 120, 150):
+            th = math.radians(deg)
+            normals.append(math.cos(th) * u_rad + math.sin(th) * v_rad)
         normals.extend([vh[2], vh[1], vh[0]])
     except Exception:
         pass
-    normals.extend([
-        np.array([0.0, 0.0, 1.0]),
-        np.array([1.0, 0.0, 0.0]),
-        np.array([0.0, 1.0, 0.0]),
-    ])
+    delta = mate_com - host_com
+    if float(np.linalg.norm(delta)) > 1e-6:
+        normals.append(delta / float(np.linalg.norm(delta)))
 
-    h_bounds = host_mesh.bounds
-    extent = float(max(h_bounds[1] - h_bounds[0])) * 3.0 + 10.0
-
-    best_split = None
-    best_balance = -1.0
-    best_normal = None
-    best_center = None
-
-    for cand_center in (mate_com, contact_center):
-        for n_raw in normals:
-            n = np.asarray(n_raw, float)
-            nl = float(np.linalg.norm(n))
-            if nl < 1e-9:
-                continue
-            n = n / nl
-            e1, e2 = _orthonormal_basis(n)
-            axes = np.array([e1, e2, n])
-            half_ext = np.array([extent, extent, extent])
-            box_pos = _manifold.oriented_box(cand_center + n * extent, axes, half_ext)
-            box_neg = _manifold.oriented_box(cand_center - n * extent, axes, half_ext)
-            try:
-                h1 = _manifold.intersection(H, box_pos)
-                h2 = _manifold.intersection(H, box_neg)
-            except Exception:
-                continue
-            v1, v2 = _volume(h1), _volume(h2)
-            if v1 <= 1e-6 or v2 <= 1e-6:
-                continue
-            balance = min(v1, v2) / h_vol
-            if balance > best_balance:
-                best_balance = balance
-                best_split = (h1, h2)
-                best_normal = n
-                best_center = cand_center
-            if balance >= 0.14:
-                break
-        if best_balance >= 0.14:
-            break
-
-    if best_split is None or best_normal is None or best_center is None:
+    best = _find_clean_two_piece_cut(
+        H, host_mesh, [mate_com, contact_center], normals, mate_mesh=mv, min_balance=0.14
+    )
+    if best is None:
         return None, [], [f"Could not find a balanced 2-piece cut across {host_chain.display_name()}."]
 
-    h1, h2 = best_split
-    # Keep joints away from any vertices of mate_mesh near the cut plane
-    rel_m = m_sub - best_center
-    m_near = rel_m[np.abs(rel_m @ best_normal) <= 2.5]
-    avoid_ctr = None
-    avoid_r = 0.0
-    if len(m_near):
-        e1, e2 = _orthonormal_basis(best_normal)
-        m_world_near = best_center + m_near
-        avoid_ctr = m_world_near.mean(axis=0)
-        rel_a = m_world_near - avoid_ctr
-        avoid_r = float(np.max(np.hypot(rel_a @ e1, rel_a @ e2))) + 3.5
+    h1, h2, best_center, best_normal, _had_islands, free_cnt, _bal = best
+    if free_cnt == 0:
+        notes_warn = [f"Warning: 2-piece split of {host_chain.display_name()} still partly encloses its partner."]
+    else:
+        notes_warn = []
 
     h1, h2, pin_parts, markers, notes = _add_cut_face_joints(
         h1, h2, host_mesh, best_center, best_normal,
-        avoid_center=avoid_ctr, avoid_radius=avoid_r,
+        avoid_center=None, avoid_radius=0.0,
         joint_mode=joint_mode, params=params, host_chain=host_chain,
+        mate_mesh=mv,
     )
 
-    m1 = meshops.repair(_manifold.to_trimesh(h1), min_component_frac=0.01)
-    m2 = meshops.repair(_manifold.to_trimesh(h2), min_component_frac=0.01)
-    if not (m1.is_watertight and m2.is_watertight):
-        return None, [], [f"Two-piece split of {host_chain.display_name()} produced a non-watertight half."]
+    m1 = _finalise_half_mesh(h1, min_frac=0.01)
+    m2 = _finalise_half_mesh(h2, min_frac=0.01)
+    if m1 is None or m2 is None:
+        return None, [], [f"Two-piece split of {host_chain.display_name()} produced a non-watertight or fragmented half."]
 
+    _tag_flat_normal(m1, best_center, -best_normal)
+    _tag_flat_normal(m2, best_center, best_normal)
     c1 = dataclasses.replace(host_chain, split_tag="half1")
     c2 = dataclasses.replace(host_chain, split_tag="half2")
-    return [(c1, m1), (c2, m2), *pin_parts], markers, notes
+    return [(c1, m1), (c2, m2), *pin_parts], markers, [*notes_warn, *notes]
 
 
 def _split_single_chain(host_chain: Chain, host_mesh, joint_mode: str, params: PrintParams):
     """Slice a single polymer chain in half across its principal axis for flat printing."""
-    from . import meshops
-
     try:
         H = _manifold.from_trimesh(host_mesh)
     except Exception:
         return None, [], [f"Could not convert {host_chain.display_name()} to manifold for splitting."]
-
-    h_vol = _volume(H)
-    if h_vol <= 1e-6:
-        return None, [], []
 
     hv = np.asarray(host_mesh.vertices, float)
     h_sub = hv[::max(1, len(hv) // 1200)] if len(hv) > 1200 else hv
@@ -1411,59 +1631,26 @@ def _split_single_chain(host_chain: Chain, host_mesh, joint_mode: str, params: P
         normals.extend([vh[0], vh[1], vh[2]])
     except Exception:
         pass
-    normals.extend([
-        np.array([0.0, 0.0, 1.0]),
-        np.array([1.0, 0.0, 0.0]),
-        np.array([0.0, 1.0, 0.0]),
-    ])
 
-    h_bounds = host_mesh.bounds
-    extent = float(max(h_bounds[1] - h_bounds[0])) * 3.0 + 10.0
-    best_split = None
-    best_balance = -1.0
-    best_normal = None
-
-    for n_raw in normals:
-        n = np.asarray(n_raw, float)
-        nl = float(np.linalg.norm(n))
-        if nl < 1e-9:
-            continue
-        n = n / nl
-        e1, e2 = _orthonormal_basis(n)
-        axes = np.array([e1, e2, n])
-        half_ext = np.array([extent, extent, extent])
-        box_pos = _manifold.oriented_box(center + n * extent, axes, half_ext)
-        box_neg = _manifold.oriented_box(center - n * extent, axes, half_ext)
-        try:
-            h1 = _manifold.intersection(H, box_pos)
-            h2 = _manifold.intersection(H, box_neg)
-        except Exception:
-            continue
-        v1, v2 = _volume(h1), _volume(h2)
-        if v1 <= 1e-6 or v2 <= 1e-6:
-            continue
-        balance = min(v1, v2) / h_vol
-        if balance > best_balance:
-            best_balance = balance
-            best_split = (h1, h2)
-            best_normal = n
-        if balance >= 0.30:
-            break
-
-    if best_split is None or best_normal is None:
+    best = _find_clean_two_piece_cut(
+        H, host_mesh, [center], normals, mate_mesh=None, min_balance=0.14
+    )
+    if best is None:
         return None, [], [f"Could not find a balanced 2-piece cut across {host_chain.display_name()}."]
 
-    h1, h2 = best_split
+    h1, h2, best_center, best_normal, _had_islands, _free_cnt, _bal = best
     h1, h2, pin_parts, markers, notes = _add_cut_face_joints(
-        h1, h2, host_mesh, center, best_normal,
+        h1, h2, host_mesh, best_center, best_normal,
         avoid_center=None, avoid_radius=0.0,
         joint_mode=joint_mode, params=params, host_chain=host_chain,
     )
-    m1 = meshops.repair(_manifold.to_trimesh(h1), min_component_frac=0.01)
-    m2 = meshops.repair(_manifold.to_trimesh(h2), min_component_frac=0.01)
-    if not (m1.is_watertight and m2.is_watertight):
-        return None, [], [f"Two-piece split of {host_chain.display_name()} produced a non-watertight half."]
+    m1 = _finalise_half_mesh(h1, min_frac=0.01)
+    m2 = _finalise_half_mesh(h2, min_frac=0.01)
+    if m1 is None or m2 is None:
+        return None, [], [f"Two-piece split of {host_chain.display_name()} produced a non-watertight or fragmented half."]
 
+    _tag_flat_normal(m1, best_center, -best_normal)
+    _tag_flat_normal(m2, best_center, best_normal)
     c1 = dataclasses.replace(host_chain, split_tag="half1")
     c2 = dataclasses.replace(host_chain, split_tag="half2")
     return [(c1, m1), (c2, m2), *pin_parts], markers, notes
@@ -1498,6 +1685,7 @@ def split_interlocking_chains(
     new_markers: List[dict] = []
     notes: List[str] = []
     already_split = set()
+    split_halves_map: Dict[int, List] = {}
     kind_lbl = "magnet pockets" if joint_mode == "magnets" else "snap pins (no magnets)"
 
     for pair in blocked:
@@ -1512,8 +1700,19 @@ def split_interlocking_chains(
             continue
         if getattr(ca, "split_tag", None) or getattr(cb, "split_tag", None):
             continue
-        if id(ca) in already_split or id(cb) in already_split:
+        if id(ca) in already_split and id(cb) in already_split:
             continue
+        if id(ca) in already_split or id(cb) in already_split:
+            split_id = id(ca) if id(ca) in already_split else id(cb)
+            unsplit_m = mb if id(ca) in already_split else ma
+            halves_meshes = [
+                pm for pc, pm in split_halves_map.get(split_id, ())
+                if not str(getattr(pc, "split_tag", "") or "").startswith("pin")
+            ]
+            if halves_meshes and all(
+                assembly_guide.is_pair_linearly_clear(hm, unsplit_m)[0] for hm in halves_meshes
+            ):
+                continue
 
         va = float(abs(ma.volume)) if ma.is_watertight else float(np.prod(ma.bounds[1] - ma.bounds[0]))
         vb = float(abs(mb.volume)) if mb.is_watertight else float(np.prod(mb.bounds[1] - mb.bounds[0]))
@@ -1530,6 +1729,8 @@ def split_interlocking_chains(
             order = [(cb, mb, ca, ma), (ca, ma, cb, mb)]
 
         for host_c, host_m, mate_c, mate_m in order:
+            if id(host_c) in already_split:
+                continue
             if getattr(host_c, "mtype", None) in (MoleculeType.LIGAND, MoleculeType.STAND):
                 continue
             pos = next((k for k, (rc, _rm) in enumerate(result) if id(rc) == id(host_c)), None)
@@ -1548,6 +1749,7 @@ def split_interlocking_chains(
                 result[pos:pos + 1] = pieces
                 new_markers.extend(mks)
                 already_split.add(id(host_c))
+                split_halves_map[id(host_c)] = pieces
                 notes.append(
                     f"Split {host_c.display_name()} into 2 detachable halves with {kind_lbl} "
                     f"so {mate_c.display_name()} lifts cleanly in/out."

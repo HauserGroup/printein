@@ -3336,13 +3336,19 @@ def build_stand(built, params: PrintParams, meta: Optional[dict] = None):
                     pass
             under.append(slab)
         parts.extend(under)
+        seen_leg_ids = set()
         for built_index, solids in legend_solids.items():
             if not solids:
                 continue
             row = next(r for r in layout.chain_rows if r["index"] == built_index)
+            cid_raw = str(row["chain_id"])
+            leg_suffix = cid_raw
+            if leg_suffix in seen_leg_ids:
+                leg_suffix = f"{cid_raw}_{built_index}"
+            seen_leg_ids.add(leg_suffix)
             text_parts.append((
-                StandPart("legend", f"stand_legend_{row['chain_id']}",
-                          row["color"], chain_id=row["chain_id"]),
+                StandPart("legend", f"stand_legend_{leg_suffix}",
+                          row["color"], chain_id=leg_suffix),
                 _place(_manifold.union(solids), face_xf), True))
 
     # ---- fuse and hand back --------------------------------------------
@@ -3428,11 +3434,11 @@ def build_stand(built, params: PrintParams, meta: Optional[dict] = None):
 
     stand_parts.append((
         StandPart("base", "stand_base", STAND_COLOR),
-        meshops.repair(_manifold.to_trimesh(base_solid), **keep_all)))
+        meshops.repair(_manifold.to_trimesh(base_solid), min_component_frac=0.001)))
     for part, solid in column_parts:
         try:
             stand_parts.append((part, meshops.repair(
-                _manifold.to_trimesh(solid), **keep_all)))
+                _manifold.to_trimesh(solid), min_component_frac=0.001)))
         except Exception:
             notes.append(f"Left out {part.object_name()}: it did not mesh.")
     for i, (part, solid, _on_tile) in enumerate(text_parts):

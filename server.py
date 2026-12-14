@@ -1890,6 +1890,82 @@ def _backfill_names(objects, source: str) -> None:
             shutil.rmtree(tmp, ignore_errors=True)
 
 
+def _load_3mf_stdlib(path: str):
+    """Pure-Python 3MF mesh reader (used when ``trimesh.load('3mf')`` lacks ``lxml``)."""
+    import zipfile
+    import xml.etree.ElementTree as ET
+    import numpy as np
+    import trimesh
+
+    try:
+        with zipfile.ZipFile(path) as zf:
+            model_name = next(
+                (n for n in zf.namelist() if n.lower().endswith(".model")),
+                "3D/3dmodel.model",
+            )
+            root = ET.fromstring(zf.read(model_name))
+    except Exception:
+        return None
+
+    ns_end = root.tag.find("}")
+    prefix = root.tag[: ns_end + 1] if root.tag.startswith("{") and ns_end != -1 else ""
+
+    objs_by_id = {}
+    for obj in root.findall(f".//{prefix}resources/{prefix}object"):
+        oid = obj.attrib.get("id")
+        if oid is None:
+            continue
+        if obj.find(f"{prefix}components") is not None:
+            return None
+        mesh_el = obj.find(f"{prefix}mesh")
+        if mesh_el is None:
+            continue
+        verts = [
+            (float(v.attrib["x"]), float(v.attrib["y"]), float(v.attrib["z"]))
+            for v in mesh_el.findall(f"./{prefix}vertices/{prefix}vertex")
+        ]
+        faces = [
+            (int(t.attrib["v1"]), int(t.attrib["v2"]), int(t.attrib["v3"]))
+            for t in mesh_el.findall(f"./{prefix}triangles/{prefix}triangle")
+        ]
+        if not verts or not faces:
+            return None
+        tm = trimesh.Trimesh(
+            vertices=np.asarray(verts, dtype=np.float64),
+            faces=np.asarray(faces, dtype=np.int64),
+            process=False,
+        )
+        objs_by_id[oid] = (obj.attrib.get("name", ""), tm)
+
+    by_name = {}
+    build_items = root.findall(f"./{prefix}build/{prefix}item")
+    if not build_items:
+        return None
+    for item in build_items:
+        oid = item.attrib.get("objectid")
+        if oid not in objs_by_id:
+            return None
+        name, mesh = objs_by_id[oid]
+        if not name or name in by_name:
+            return None
+        mesh = mesh.copy()
+        tf_str = item.attrib.get("transform", "").strip()
+        if tf_str:
+            vals = [float(x) for x in tf_str.split()]
+            if len(vals) != 12:
+                return None
+            # 3MF row-major 4x3 [m00 m01 m02 m10 m11 m12 m20 m21 m22 tx ty tz]
+            mat = np.array([
+                [vals[0], vals[3], vals[6], vals[9]],
+                [vals[1], vals[4], vals[7], vals[10]],
+                [vals[2], vals[5], vals[8], vals[11]],
+                [0.0,     0.0,     0.0,     1.0],
+            ], dtype=np.float64)
+            mesh.apply_transform(mat)
+        by_name[name] = mesh
+    return by_name
+
+
 def _meshes_from_3mf(hit: dict, names):
     """The entry's 3MF reopened as one mesh per name in ``names``, or ``None``.
 
@@ -1929,7 +2005,14 @@ def _meshes_from_3mf(hit: dict, names):
         import trimesh
         loaded = trimesh.load(path, file_type="3mf", process=False)
     except Exception:
-        return None
+        loaded = _load_3mf_stdlib(path)
+        if loaded is None:
+            return None
+
+    if isinstance(loaded, dict):
+        if set(loaded) != set(names) or len(loaded) != len(names):
+            return None
+        return [loaded[n] for n in names]
 
     if isinstance(loaded, trimesh.Trimesh):
         # A single-object 3MF carries no ambiguity to resolve.

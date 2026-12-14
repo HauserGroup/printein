@@ -783,17 +783,33 @@ def arrange_parts_on_bed(
         if (auto_orient and name != "display_stand" and len(items) == 1
                 and getattr(items[0][0], "mtype", None) != MoleculeType.STAND):
             ch, m = items[0]
+            pm = getattr(m, "metadata", None)
             if str(getattr(ch, "split_tag", "") or "").startswith("pin"):
-                pm = getattr(m, "metadata", None)
                 fvec = pm.get("pin_flat_normal") if isinstance(pm, dict) else None
                 if fvec is not None:
                     fvec = np.asarray(fvec, dtype=np.float64)
                     fn = float(np.linalg.norm(fvec))
                     if fn > 1e-9:
-                        R = trimesh.geometry.align_vectors(fvec / fn, np.array([0.0, 0.0, -1.0]))
+                        R3 = _rotation_to_neg_z(fvec / fn)
+                        T4 = np.eye(4)
+                        T4[:3, :3] = R3
                         m_rot = m.copy()
-                        m_rot.apply_transform(R)
+                        m_rot.metadata = dict(pm) if isinstance(pm, dict) else {}
+                        m_rot.apply_transform(T4)
                         items = [(ch, m_rot)]
+            elif isinstance(pm, dict) and pm.get("cut_flat_normal") is not None:
+                cvec = np.asarray(pm.get("cut_flat_normal"), dtype=np.float64)
+                cn = float(np.linalg.norm(cvec))
+                if cn > 1e-9:
+                    R3 = _rotation_to_neg_z(cvec / cn)
+                    T4 = np.eye(4)
+                    T4[:3, :3] = R3
+                    m_rot = m.copy()
+                    m_rot.metadata = dict(pm)
+                    m_rot.apply_transform(T4)
+                    items = [(ch, m_rot)]
+                else:
+                    items = [(ch, auto_orient_for_printing(m, overhang_deg=overhang_deg))]
             else:
                 items = [(ch, auto_orient_for_printing(m, overhang_deg=overhang_deg))]
         lows, highs = _group_bounds(items)
